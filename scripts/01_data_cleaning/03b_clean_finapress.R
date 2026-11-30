@@ -1,36 +1,23 @@
-# Finapres data cleaning
+# Finapres candidate-window processing
 # X. Peng
 # Purpose:
-# Process individual raw Finapres CSV files from cohorts C1 and C2.
-# Select analysis windows and calculate descriptive statistics.
-# Inspect recording quality before saving the final results.
-
+# Prepare candidate summaries and review lists before manual window selection.
+# Results from this script are provisional, not final analysis data.
+#
 # Workflow:
-# Select 10 variables from C1 and C2; exclude N_Merger_AHD files.
-# Select 200–20 s before each file ends and check against the latest BraCal.
-# Use manual windows for A HDT19 (330–390 s) and M HDT7 (510–540 s); 
-# Calculate mean, median, SD, IQR, and valid/missing counts.
-# exclude N BDC-6 for poor recording quality
-# Plot HR, reSYS, and reDIA records with absolute mean–median differences > 3.
-
+# Read ten variables from C1 and C2; exclude N_Merger_AHD files.
+# Define each file's default window from 200 to 20 s before its maximum time.
+# Check numeric BraCal results and identify empty or uncalibrated windows.
+# Calculate valid/missing counts, mean, median, SD, IQR, and CV (%).
+# Select review visits using calibration/data flags, HR/BP mean-median gaps,
+# and the ten highest finite CV values per variable.
+# Select reference visits using the three lowest calibrated CV values per variable.
+# Export all variables from selected visits for plotting in descriptive script 05.
+# Retain N BDC-6 in the review inputs; apply no manual windows or final exclusions.
+# Manual decisions and final analysis exports will follow visual review.
 
 # Libraries ----
 library(tidyverse)
-
-
-# Functions ----
-# Read one raw CSV file and remove unnamed columns
-read_finapres_raw <- function(file) {
-  data <- read.csv2(
-    file = file,
-    skip = 7,
-    dec = ".",
-    na.strings = "",
-    strip.white = TRUE,
-    check.names = FALSE
-  )
-  data[, !is.na(names(data)) & names(data) != "", drop = FALSE]
-}
 
 # Output directories ----
 finapress_output_dir <- "data/processed_data/03_finapress"
@@ -38,14 +25,13 @@ dir.create(finapress_output_dir, recursive = TRUE, showWarnings = FALSE)
 
 # Open data ----
 lookup_clean <- readRDS("data/processed_data/lookup/lookup_table.RDS")
-c1_extract_dir <- file.path(
-  "data/Original_data/03 - FINAPRESS", "C1", "RawData", "CSV EXTRACTED"
-)
-# Find the nine selected variables 
+c1_extract_dir <- "data/Original_data/03 - FINAPRESS/C1/RawData/CSV EXTRACTED"
+
+# Find the ten selected variables 
 finapres_raw_files <- list.files(
   path = c(
     c1_extract_dir,
-    file.path( "data/Original_data/03 - FINAPRESS", "C2", "RawData")
+    "data/Original_data/03 - FINAPRESS/C2/RawData"
   ),
   pattern = " (HR|reSYS|reDIA|SV|CO|SVI|CI|SVR|SVRI|BRS)\\.csv$",
   recursive = TRUE,
@@ -53,8 +39,7 @@ finapres_raw_files <- list.files(
   ignore.case = TRUE
 ) |>
   str_subset("/N_Merger_AHD/", negate = TRUE)
-
-length(finapres_raw_files)
+length(finapres_raw_files) # 3600 files
 
 finapres_file_index <- tibble(file= finapres_raw_files ) |> mutate(
     Subject = str_match(
@@ -72,305 +57,241 @@ finapres_file_index <- tibble(file= finapres_raw_files ) |> mutate(
       "HDT56" = "HDT55"
     ),
     stage_key = str_remove_all(Stage, "[-+]")
-  ) |> left_join(lookup_clean |> select("Subject","stage_key", "ID", "Group", "StudyDay", "Day", "Date", "DateTime" ),
-    by=c("Subject", "stage_key"),relationship="many-to-one"
-
+  ) |> left_join(lookup_clean,relationship="many-to-one"
   )
-
 head(finapres_file_index)
+names(finapres_file_index)
 
-manual_windows <- tribble(
-  ~Subject,~Stage                            , ~manual_start_s , ~manual_stop_s ,
-  "A" , "HDT19",            330 ,            390 ,
-  "M" ,   "HDT7"  ,        510 ,            540
-)
+# Read raw Finapres files ----
+finapres_raw_data <- vector("list", nrow(finapres_file_index))
 
-finapres_file_index <- left_join(finapres_file_index,manual_windows,by =c("Subject", "Stage"),relationship="many-to-one")
-
-# Test the reader on one file
-finapres_test <- read_finapres_raw(finapres_raw_files[1])
-
-names(finapres_test)
-head(finapres_test)
-
-# Count numeric BraCal results and find the latest timestamp
-result_rows <- grepl(
-  "BraCal:\\s*[0-9]",
-  finapres_test[["Marker"]]
-)
-
-n_bracal <- sum(result_rows)
-
-bracal_time <- if (n_bracal == 0) {
-  NA_real_
-} else {
-  max(finapres_test[["Time(sec)"]][result_rows])
-}
-
-bracal_info_test <- list(
-  n_bracal = n_bracal,
-  bracal_time = bracal_time
-)
-
-
-
-t_end <- tail(finapres_test[["Time(sec)"]],1)
-t_start <- t_end - 200
-t_stop <- t_end - 20
-finapres_window_test <- finapres_test |>
-  filter(
-    between(.data[["Time(sec)"]], t_start, t_stop)
+for (i in seq_len(nrow(finapres_file_index))) {
+  data <- read.csv2(
+    file = finapres_file_index$file[i],
+    skip = 7,
+    dec = ".",
+    na.strings = "",
+    strip.white = TRUE,
+    check.names = FALSE
   )
-range(finapres_window_test[["Time(sec)"]])
-nrow(finapres_window_test)
 
-# Store calibration information for the test recording
-window_after_bracal <- if (nrow(finapres_window_test) > 0) {
-  all(
-    finapres_window_test[["Time(sec)"]] >
-      bracal_info_test$bracal_time
-  )
-} else {
-  FALSE
+  finapres_raw_data[[i]] <- data[
+    , !is.na(names(data)) & names(data) != "",
+    drop = FALSE
+  ]
 }
 
-window_after_bracal
+# Check BraCal results ----
+finapres_window_checks <- finapres_file_index
+finapres_window_checks$n_bracal <- NA_integer_
+finapres_window_checks$bracal_time <- NA_real_
 
-# Assign automatic or manual window-review status
-window_status <- if (bracal_info_test$n_bracal == 0) {
-  "manual_no_bracal"
-} else if (isTRUE(window_after_bracal)) {
-  "after_bracal"
-} else {
-  "manual_window_review"
-}
+for (i in seq_along(finapres_raw_data)) {
+  data <- finapres_raw_data[[i]]
 
-window_status
+  result_rows <- grepl("BraCal:\\s*[0-9]", data[["Marker"]])
+  finapres_window_checks$n_bracal[i] <- sum(result_rows)
 
-# Count valid and missing measurements in the selected window
-n_valid_test <- sum(!is.na(finapres_window_test[[2]]))
-n_missing_test <- sum(is.na(finapres_window_test[[2]]))
-
-n_valid_test
-n_missing_test 
-n_valid_test + n_missing_test == nrow(finapres_window_test)
-
-# Calculate the mean within the selected time window
-mean_test <- mean(finapres_window_test[[2]],na.rm = TRUE)
-mean_test
-
-
-finapres_summary_test <- tibble(
-  file = finapres_raw_files[1],
-  Measurement = names(finapres_test)[2],
-  t_end = t_end,
-  t_start = t_start,
-  t_stop = t_stop,
-  n_bracal = bracal_info_test$n_bracal,
-  bracal_time = bracal_info_test$bracal_time,
-  window_status = window_status,
-  n_valid = n_valid_test,
-  n_missing = n_missing_test,
-  Mean = mean_test
-)
-
-finapres_summary_test 
-
-
-# Process all selected Finapres files
-finapres_time_results <- map_dfr(
-  seq_len(nrow(finapres_file_index)),
-  function(i) {
-    record <- finapres_file_index[i, ]
-    file <- record$file
-    data <- read_finapres_raw(file)
-    result_rows <- grepl(
-      "BraCal:\\s*[0-9]",
-      data[["Marker"]]
-    )
-    n_bracal <- sum(result_rows)
-    bracal_time <- if (n_bracal == 0) {
-      NA_real_
-    } else {
+  if (any(result_rows)) {
+    finapres_window_checks$bracal_time[i] <-
       max(data[["Time(sec)"]][result_rows])
-    }
-    t_end <- tail(data[["Time(sec)"]], 1)
-    manually_selected <- !is.na(record$manual_start_s)
-    t_start <- coalesce(record$manual_start_s,t_end - 200) 
-    t_stop <- coalesce(record$manual_stop_s,t_end - 20) 
-    window <- data |>
-      filter(
-        between(.data[["Time(sec)"]], t_start, t_stop)
-      )
-    window_after_bracal <- if (nrow(window) > 0) {
-      all(window[["Time(sec)"]] > bracal_time)
-    } else {
-      FALSE
-    }
-window_status <- if (manually_selected) {
-  "manually_selected"
-} else if (n_bracal == 0) {
-  "manual_no_bracal"
-} else if (isTRUE(window_after_bracal)) {
-  "after_bracal"
-} else {
-  "manual_window_review"
+  }
 }
-    n_valid <- sum(!is.na(window[[2]]))
-    n_missing <- sum(is.na(window[[2]]))
 
-    mean_value <- if (n_valid > 0) {
-      mean(window[[2]], na.rm = TRUE)
-    } else {
-      NA_real_
-    }
-    median_value <- if (n_valid > 0) {
-      median(window[[2]], na.rm = TRUE)
-    } else {
-      NA_real_
-    }
+# Define default analysis windows ----
+finapres_window_checks$t_end <- NA_real_
 
-    sd_value <- if (n_valid > 1) {
-      sd(window[[2]], na.rm = TRUE)
-    } else {
-      NA_real_
-    }
+for (i in seq_along(finapres_raw_data)) {
+  data <- finapres_raw_data[[i]]
 
-    iqr_value <- if (n_valid > 0) {
-      IQR(window[[2]], na.rm = TRUE)
-    } else {
-      NA_real_
-    }
+  finapres_window_checks$t_end[i] <-
+   max(data[["Time(sec)"]], na.rm = TRUE)
+}
 
-    bind_cols(record,tibble(
-      Measurement = names(data)[2] |> str_replace_all("[^A-Za-z0-9]+","_") |>  str_remove("_$"),
-      t_end = t_end,
-      t_start = t_start,
-      t_stop = t_stop,
-      n_bracal = n_bracal,
-      bracal_time = bracal_time,
-      window_after_bracal = window_after_bracal,
-      window_status = window_status,
-      n_valid = n_valid,
-      n_missing = n_missing,
-      Mean = mean_value,
-      Median = median_value,
-      SD = sd_value,
-      IQR = iqr_value,
-      manually_selected = manually_selected
-    ))
+finapres_window_checks <- finapres_window_checks |>
+  mutate(
+    start_s = t_end - 200,
+    stop_s = t_end - 20
+  )
+
+# Check default analysis windows ----
+finapres_window_checks$n_window_rows <- NA_integer_
+finapres_window_checks$window_after_bracal <- NA
+
+for (i in seq_along(finapres_raw_data)) {
+  data <- finapres_raw_data[[i]]
+  record <- finapres_window_checks[i, ]
+
+  window <- data |>
+    filter(between(.data[["Time(sec)"]], record$start_s, record$stop_s))
+
+  finapres_window_checks$n_window_rows[i] <- nrow(window)
+
+  if (nrow(window) > 0 && !is.na(record$bracal_time)) {
+    finapres_window_checks$window_after_bracal[i] <-
+      all(window[["Time(sec)"]] > record$bracal_time)
   }
-)
+}
 
-dim(finapres_time_results)
-
-# Identify records requiring manual window selection
-finapres_time_results |>
-  count(window_status)
-
-
-# Manual review is required for 63 variable files across seven recordings.
-# C1: A HDT19, B HDT25, I HDT19, I HDT31, and M HDT7.
-# C2: N BDC-6 and N R6.
-# Manual review decisions:----
-# N BDC-6: exclude the recording because of poor signal quality.
-# Define manual windows using recording folder identifiers
-
-
-# Identify N BDC-6 records excluded after manual review
-finapres_final_results <- finapres_time_results |>
-  filter(!(Subject == "N" & Stage == "BDC-6")) |>
-  mutate(window_duration_s = t_stop - t_start)
-
-
-str(finapres_final_results)
-
-# Check subject and visit labels
-table(finapres_final_results$Subject, useNA = "ifany")
-table(finapres_final_results$Stage, useNA = "ifany")
-
-# Check for duplicate measurement records
-finapres_final_results |>
-  count(Subject, stage_key, Measurement) |>
-  filter(n > 1)
-
-# Order result columns and rows
-finapres_final_results <- finapres_final_results |>relocate(Subject, ID, Group, Stage, stage_key, StudyDay, Day, Date, DateTime) |>
-  arrange(ID, Day, Stage, Measurement)
-
-# Finapres window quality checks ----
-table(finapres_time_results$Measurement)
-finapres_time_results |>
-  filter(Measurement %in% c("HR_bpm", "reSYS_mmHg","reDIA_mmHg")) |>
-  mutate(mean_median_gap = abs(Mean - Median)) |>
-  group_by(Measurement) |>
-  slice_max(mean_median_gap, n = 10, with_ties = FALSE) |>
-  ungroup() |>
-  select(Subject, Stage, Measurement, Mean, Median, SD, IQR,
-         n_valid, mean_median_gap) |>
-  print(n = 30)
-
-review_records <- finapres_time_results |>
-  filter(Measurement %in% c("HR_bpm", "reSYS_mmHg","reDIA_mmHg")) |>
-  mutate(mean_median_gap = abs(Mean - Median)) |>
-  filter(mean_median_gap > 3) |>
-  arrange(Measurement, desc(mean_median_gap))
-
-review_records |> count(Measurement)
-
-review_plot_data <- map_dfr(
-  seq_len(nrow(review_records)),
-  function(i) {
-    record <- review_records[i, ]
-    raw <- read_finapres_raw(record$file)
-
-    tibble(
-      Subject = record$Subject,
-      Stage = record$Stage,
-      Measurement = record$Measurement,
-      Time_s = raw[["Time(sec)"]],
-      Value = raw[[2]],
-      t_start = record$t_start,
-      t_stop = record$t_stop
+# Classify default-window checks ----
+finapres_window_checks <- finapres_window_checks |>
+  mutate(
+    bracal_status = case_when(
+      n_window_rows == 0 ~ "empty_window",
+      n_bracal == 0 ~ "no_bracal",
+      window_after_bracal ~ "after_bracal",
+      TRUE ~ "window_review"
     )
+  )
+
+finapres_window_checks |>
+  count(bracal_status)
+
+finapres_window_checks |>
+  filter(bracal_status != "after_bracal") |>
+  count(Subject, Stage, bracal_status) |>
+  arrange(Subject, Stage) |>
+  print(n = Inf)
+
+# Identify measurement variables ----
+finapres_window_checks$Measurement <- NA_character_
+
+for (i in seq_along(finapres_raw_data)) {
+  finapres_window_checks$Measurement[i] <-
+    names(finapres_raw_data[[i]])[2] |>
+    str_replace_all("[^A-Za-z0-9]+", "_") |>
+    str_remove("_$")
+}
+
+# Count valid and missing values in candidate windows ----
+finapres_time_results <- finapres_window_checks
+finapres_time_results$n_valid <- NA_integer_
+finapres_time_results$n_missing <- NA_integer_
+
+for (i in seq_along(finapres_raw_data)) {
+  data <- finapres_raw_data[[i]]
+  record <- finapres_time_results[i, ]
+
+  window <- data |>
+    filter(between(.data[["Time(sec)"]], record$start_s, record$stop_s))
+
+  finapres_time_results$n_valid[i] <- sum(!is.na(window[[2]]))
+  finapres_time_results$n_missing[i] <- sum(is.na(window[[2]]))
+}
+
+# Calculate candidate-window statistics ----
+finapres_time_results$Mean <- NA_real_
+finapres_time_results$Median <- NA_real_
+finapres_time_results$SD <- NA_real_
+finapres_time_results$IQR <- NA_real_
+for (i in seq_along(finapres_raw_data)) {
+  data <- finapres_raw_data[[i]]
+  record <- finapres_time_results[i, ]
+
+  window <- data |>
+    filter(between(.data[["Time(sec)"]], record$start_s, record$stop_s))
+
+  values <- window[[2]]
+
+  if (record$n_valid > 0) {
+    finapres_time_results$Mean[i] <- mean(values, na.rm = TRUE)
+    finapres_time_results$Median[i] <- median(values, na.rm = TRUE)
+    finapres_time_results$IQR[i] <- IQR(values, na.rm = TRUE)
   }
-)
+
+  if (record$n_valid > 1) {
+    finapres_time_results$SD[i] <- sd(values, na.rm = TRUE)
+  }
+}
+
+finapres_time_results <- finapres_time_results |>
+  mutate(
+    CV_percent = if_else(
+      n_valid > 1 & Mean > 0,
+      100 * SD / Mean,
+      NA_real_
+    )
+  )
+
+finapres_time_results |>
+  group_by(Measurement) |>
+  summarise(
+    n_files = n(),
+    no_valid_values = sum(n_valid == 0),
+    missing_mean = sum(is.na(Mean)),
+    missing_sd = sum(is.na(SD)),
+    missing_cv = sum(is.na(CV_percent)),
+    .groups = "drop"
+  )
+
+# Flag candidate windows for manual review ----
+finapres_time_results <- finapres_time_results |>
+  mutate(
+    mean_median_gap = abs(Mean - Median),
+    review_bracal = bracal_status != "after_bracal",
+    review_no_data = n_valid == 0,
+    review_mean_median =
+      Measurement %in% c("HR_bpm", "reSYS_mmHg", "reDIA_mmHg") &
+      !is.na(mean_median_gap) &
+      mean_median_gap > 3,
+    needs_review =
+      review_bracal | review_no_data | review_mean_median
+  )
+
+cv_review_candidates <- finapres_time_results |>
+  filter(is.finite(CV_percent)) |>
+  group_by(Measurement) |>
+  slice_max(CV_percent, n = 10, with_ties = FALSE) |>
+  ungroup() 
+
+cv_review_candidates|>
+  select(
+    Subject, Stage, Measurement, Mean, Median,
+    SD, IQR, CV_percent, n_valid,n_missing, bracal_status, mean_median_gap
+  ) |>
+  print(n = 100)
+
+review_visits <- bind_rows(
+  cv_review_candidates |>
+    select(Subject, Stage),
+
+  finapres_time_results |>
+    filter(
+      bracal_status != "after_bracal" |
+      n_valid == 0 |
+      review_mean_median
+    ) |>
+    select(Subject, Stage)
+) |>
+  distinct(Subject, Stage) |>
+  arrange(Subject, Stage)
+
+print(review_visits, n = Inf)
+review_records <- finapres_time_results |>
+  semi_join(review_visits, by = c("Subject", "Stage"))
+
+review_records |>
+  count(Subject, Stage, name = "n_variables") |>
+  print(n = Inf)
+
+#selecl after after_bracal and low cv as reference
+cv_reference_records <- finapres_time_results |>
+  filter(
+    is.finite(CV_percent),n_valid > 1,bracal_status == "after_bracal"
+  ) |>
+  group_by(Measurement) |>
+  slice_min(CV_percent, n = 3, with_ties = FALSE) |>
+  ungroup()
+
+# Expand low-CV reference selections to complete visits
+reference_visits <- cv_reference_records |>
+  distinct(Subject, Stage)
+
+reference_records <- finapres_time_results |>
+  semi_join(reference_visits, by = c("Subject", "Stage"))
 
 
-ggplot(review_plot_data, aes(x = Time_s, y = Value)) +
-  geom_line() +  geom_vline(
-    data = review_records,
-    aes(xintercept = t_start),
-    linetype = "dashed", colour = "blue"
-  ) +
-  geom_vline(
-    data = review_records,
-    aes(xintercept = t_stop),
-    linetype = "dashed", colour = "red"
-  ) +
-  facet_wrap(
-    ~ Subject + Stage + Measurement,
-    scales = "free_y",
-    ncol = 2
-  ) +
-  labs(x = "Time (s)", y = NULL) +
-  theme_bw()
-
-
-table(finapres_final_results$Measurement)
-
-
-
-
-# Save final results
-saveRDS(
-  finapres_final_results,
-  file.path(finapress_output_dir, "finapres_final_results.RDS")
-)
-
-write_csv(
-  finapres_final_results,
-  file.path(finapress_output_dir, "finapres_final_results.csv")
-)
-
-
+# Save candidate summaries and review inputs ----
+write_csv(review_records,file.path(finapress_output_dir, "finapres_review_records.csv"))
+saveRDS(finapres_time_results,file.path(finapress_output_dir, "finapres_time_results.RDS"))
+write_csv(reference_records,file.path(finapress_output_dir, "finapres_cv_reference_records.csv"))

@@ -55,7 +55,6 @@ length(tewameter_files)
 
 lookup_clean <- readRDS("data/processed_data/lookup/lookup_table.RDS")
 
-
 #function
 extract_tewl_35_55 <- function(file) {
   raw_data <- read_excel(file, sheet = "Raw Data")
@@ -63,7 +62,6 @@ extract_tewl_35_55 <- function(file) {
   measurement_starts <- which(
     str_detect(names(raw_data), "^Measurement_")
   )
-
   measurement_ends <- c(
     measurement_starts[-1] - 1,
     ncol(raw_data)
@@ -103,7 +101,6 @@ tewameter_35_55 <- map_dfr(
 
 dim(tewameter_35_55)
 head(tewameter_35_55)
-
 
 tewameter_35_55 <- tewameter_35_55 |>
   group_by(source_file) |>
@@ -568,6 +565,9 @@ tewl_daily_matched |>
   count(cohort, Subject, stage_key) |>
   filter(n > 1)
 
+
+# Save measurement-level QC input, including excluded measurements
+saveRDS(tewameter_qc, file.path(tewameter_output_dir, "tewameter_qc.RDS"))
 
 # Save daily TEWL medians with lookup information
 saveRDS(
