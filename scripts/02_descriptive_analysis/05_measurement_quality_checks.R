@@ -12,52 +12,17 @@
 library(tidyverse)
 library(readxl)
 
-# Functions ----
-read_finapres_raw <- function(file) {
-  data <- read.csv2(
-    file = file,
-    skip = 7,
-    dec = ".",
-    na.strings = "",
-    strip.white = TRUE,
-    check.names = FALSE
-  )
-  data[, !is.na(names(data)) & names(data) != "", drop = FALSE]
-}
-
-extract_tewl_curve <- function(file, measurement_id) {
-  raw_data <- read_excel(file, sheet = "Raw Data")
-
-  starts <- which(str_detect(names(raw_data), "^Measurement_"))
-  ends <- c(starts[-1] - 1, ncol(raw_data))
-
-  block <- match(measurement_id, names(raw_data)[starts])
-
-  columns <- starts[block]:ends[block]
-  measurement <- raw_data[-1, columns]
-  names(measurement) <- as.character(raw_data[1, columns])
-
-  measurement |>
-    transmute(
-      elapsed_time_s = as.numeric(`Elapsed Time [s]`),
-      tewl_g_m2_h = as.numeric(`TEWL [g/m²/h]`)
-    ) |>
-    filter(!is.na(elapsed_time_s)) |>
-    mutate(
-      source_file = file,
-      measurement_id = measurement_id
-    )
-}
-
 # Output directories ----
 qc_output_dir <- "results/02_descriptive_analysis/measurement_quality_checks"
 dir.create(qc_output_dir, recursive = TRUE, showWarnings = FALSE)
 
 # Open data ----
+plot_records <- read_csv( "data/processed_data/03_finapress/finapres_plot_records.csv")
 finapres_qc <- readRDS("data/processed_data/03_finapress/finapres_time_results.RDS")
 tewameter_qc <- readRDS("data/processed_data/04_tewameter/tewameter_qc.RDS")
-review_records <- read_csv( "data/processed_data/03_finapress/finapres_review_records.csv")
-cv_reference_records <- read_csv("data/processed_data/03_finapress/finapres_cv_reference_records.csv")
+
+
+# Finapres quality checks ----
 #hisgram CV
 finapres_qc |>
   filter(is.finite(CV_percent)) |>
@@ -70,16 +35,36 @@ finapres_qc |>
   ) +
   theme_bw()
 
-# Finapres quality checks ----
+# Select visits with HR CV below 10%
+hr_low_cv_visits <- finapres_qc |>
+  filter(
+    Measurement == "HR_bpm",
+    is.finite(CV_percent),
+    CV_percent < 10
+  ) |>  
+  distinct(Subject, Stage)
 
-# Read original time series for review ----
-plot_records <- bind_rows(
-  review_records |>
-    mutate(plot_group = "Review"),
-  cv_reference_records |>
-    mutate(plot_group = "Low CV reference")
-)
+# Plot CV distributions for all parameters in these visits
+finapres_qc |>
+  semi_join(hr_low_cv_visits, by = c("Subject", "Stage")) |>
+  filter(is.finite(CV_percent)) |>
+  ggplot(aes(x = CV_percent)) +
+  geom_histogram(
+    bins = 30,
+    fill = "steelblue",
+    colour = "white"
+  ) +
+  facet_wrap(~ Measurement, scales = "free", ncol = 2) +
+  labs(
+    title = "CV distributions in visits with HR CV <10%",
+    x = "Within-window CV (%)",
+    y = "Number of recordings"
+  ) +
+  theme_bw()
 
+
+
+# Read original time series for review
 review_data_list <- vector("list", nrow(plot_records))
 for (i in seq_len(nrow(plot_records))) {
   record <- plot_records[i, ]
@@ -162,57 +147,135 @@ cv_histogram <- tewameter_qc |>
   labs(x = "Within-measurement CV (%)", y = "Number of measurements") +
   theme_classic()
 
-tewl_cv_review <- tewameter_qc |>
-  filter(is.finite(cv_pct), cv_pct > 7.5) |>
-  mutate(review_id = row_number())
+cv_histogram
 
-if (nrow(tewl_cv_review) > 0) {
-  tewl_review_curves <- map_dfr(seq_len(nrow(tewl_cv_review)), function(i) {
-    record <- tewl_cv_review[i, ]
-    extract_tewl_curve(record$source_file, record$measurement_id) |>
-      mutate(review_id = record$review_id, cv_pct = record$cv_pct)
-  }) |>
-    mutate(
-      Subject = str_match(source_file, "/Tewameter/([^/]+)/")[, 2],
-      visit_folder = str_match(source_file, "/Tewameter/[^/]+/([^/]+)/")[, 2],
-      panel_label = paste0(review_id, ". ", Subject, " | Folder ", visit_folder,
-                           " | ", measurement_id, "\nCV = ", round(cv_pct, 2), "%"),
-      panel_label = factor(panel_label, levels = unique(panel_label))
-    )
+## Zoom in on the 0–15% CV range
+cv_histogram +
+  coord_cartesian(xlim = c(0, 15)) +
+  scale_x_continuous(breaks = seq(0, 15, 1))
 
-  pdf(file.path(qc_output_dir, "tewl_cv_over7.5_curve_review.pdf"), width = 11, height = 8)
-  tryCatch({
-    for (page in seq_len(ceiling(nrow(tewl_cv_review) / 6))) {
-      page_ids <- seq.int((page - 1) * 6 + 1, min(page * 6, nrow(tewl_cv_review)))
-      p <- tewl_review_curves |>
-        filter(review_id %in% page_ids) |>
-        ggplot(aes(x = elapsed_time_s, y = tewl_g_m2_h)) +
-        annotate("rect", xmin = 35, xmax = 55, ymin = -Inf, ymax = Inf,
-                 fill = "grey80", alpha = 0.5) +
-        geom_line(colour = "#4C78A8", linewidth = 0.5, na.rm = TRUE) +
-        geom_point(size = 0.7, na.rm = TRUE) +
-        geom_vline(xintercept = c(35, 55), linetype = "dashed", colour = "grey50") +
-        facet_wrap(~ panel_label, ncol = 2, scales = "free_y") +
-        expand_limits(x = c(0, 60)) +
-        labs(x = "Elapsed time (s)", y = "TEWL (g/m²/h)",
-             caption = "Shaded area: analysis window, 35–55 s.") +
-        theme_classic() +
-        theme(strip.text = element_text(size = 9))
-      print(p)
-    }
-  }, finally = dev.off())
-} else {
-  message("No Tewameter measurements exceed CV 7.5%.")
+
+# Select days with at least one excluded measurement
+review_days <- tewameter_qc |>
+  filter(!retained_final) |>
+  distinct(Subject, measurement_date) |>
+  arrange(Subject, measurement_date)
+
+nrow(review_days)
+
+# Read the complete time series for one measurement
+extract_tewl_curve <- function(file, measurement_id) {
+  raw <- read_excel(file, sheet = "Raw Data")
+
+  starts <- which(str_detect(names(raw), "^Measurement_"))
+  ends <- c(starts[-1] - 1, ncol(raw))
+  block <- match(measurement_id, names(raw)[starts])
+
+  data <- raw[-1, starts[block]:ends[block]]
+  names(data) <- as.character(raw[1, starts[block]:ends[block]])
+
+  data |>
+    transmute(
+      elapsed_time_s = as.numeric(`Elapsed Time [s]`),
+      tewl_g_m2_h = as.numeric(`TEWL [g/m²/h]`)
+    ) |>
+    filter(is.finite(elapsed_time_s))
 }
 
-# Save review tables and CV plots ----
-write_csv(review_records, file.path(qc_output_dir, "finapres_review_records.csv"))
-write_csv(tewl_cv_review, file.path(qc_output_dir, "tewl_review_records.csv"))
-ggsave("tewl_cv_distribution.png", plot = cv_histogram,
-       path = qc_output_dir, width = 8, height = 5, dpi = 300)
-ggsave("tewl_cv_distribution_zoom.png",
-       plot = cv_histogram + coord_cartesian(xlim = c(0, 15)) +
-         scale_x_continuous(breaks = seq(0, 15, 1)),
-       path = qc_output_dir, width = 8, height = 5, dpi = 300)
+# Plot all curves from days containing excluded measurements
+pdf(
+  file.path(qc_output_dir, "tewl_all_exclusion_review.pdf"),
+  width = 11,
+  height = 8
+)
 
+for (i in seq_len(nrow(review_days))) {
+  day <- review_days[i, ]
 
+  records <- tewameter_qc |>
+    semi_join(day, by = c("Subject", "measurement_date")) |>
+    arrange(source_file, measurement_number) |>
+    mutate(
+      reason = case_when(
+        retained_final ~ "Retained",
+        qc_status == "no_valid_data" ~ "No valid data in 35–55 s",
+        qc_status == "insufficient_valid_records" ~
+          "Fewer than 13 valid records",
+        qc_status == "excluded_cv_over7.5" ~ "CV >7.5%",
+        qc_status == "excluded_deviation_over20" ~
+          "Deviation from daily median >20%",
+        TRUE ~ qc_status
+      ),
+      curve_label = paste0(
+        row_number(), ". ", measurement_id,
+        " | ", reason, " | n=", n_valid
+      ),
+      curve_label = factor(curve_label, levels = curve_label)
+    )
+
+  curves <- map_dfr(seq_len(nrow(records)), function(j) {
+    extract_tewl_curve(
+      records$source_file[j],
+      records$measurement_id[j]
+    ) |>
+      mutate(curve_label = records$curve_label[j])
+  })
+
+  p <- ggplot(
+    curves,
+    aes(
+      x = elapsed_time_s,
+      y = tewl_g_m2_h,
+      colour = curve_label,
+      group = curve_label
+    )
+  ) +
+    annotate(
+      "rect",
+      xmin = 35, xmax = 55,
+      ymin = -Inf, ymax = Inf,
+      fill = "grey80", alpha = 0.4
+    ) +
+    geom_line(linewidth = 0.7, na.rm = TRUE) +
+    geom_vline(
+      xintercept = c(35, 55),
+      linetype = "dotted",
+      colour = "grey40"
+    ) +
+    geom_hline(
+      yintercept = records$daily_median[1],
+      linetype = "dashed",
+      colour = "black",
+      na.rm = TRUE
+    ) +
+    scale_colour_discrete(
+      limits = levels(records$curve_label),
+      drop = FALSE
+    ) +
+    expand_limits(x = c(0, 60)) +
+    labs(
+      title = paste0(
+  day$Subject,
+  " | ", records$StudyDay[1],
+  " | Day ", records$Day[1]
+),
+subtitle = paste("Measurement date:", day$measurement_date),
+      x = "Elapsed time (s)",
+      y = "TEWL (g/m²/h)",
+      colour = "Measurement and QC decision",
+      caption = paste(
+        "Shaded area: 35–55 s.",
+        "Black dashed line: daily median before the 20% exclusion."
+      )
+    ) +
+    theme_classic() +
+    theme(
+      legend.position = "bottom",
+      legend.text = element_text(size = 8)
+    ) +
+    guides(colour = guide_legend(ncol = 1))
+
+  print(p)
+}
+
+dev.off()

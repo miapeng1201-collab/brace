@@ -44,6 +44,15 @@ result_index <- 1
 
 for (file in tewameter_files) {
   raw_data <- read_excel(file, sheet = "Raw Data")
+  
+  ambient_data <- read_excel(file, sheet = "Measurements") |>
+  transmute(
+    measurement_number = as.integer(`Order of Measurement`),
+    ambient_temperature_c =
+      as.numeric(`Ambient Temperature Measurement [C°]`),
+    ambient_relative_humidity_pct =
+      as.numeric(`Ambient Relative Humidity Measurement [%]`)
+  )
 
   measurement_starts <- which(
     str_detect(names(raw_data), "^Measurement_")
@@ -100,9 +109,17 @@ for (file in tewameter_files) {
         } else NA_real_
       ) |>
       mutate(
-        source_file = file,
-        measurement_id = names(raw_data)[start]
-      )
+  source_file = file,
+  measurement_id = names(raw_data)[start],
+  measurement_number = as.integer(
+    str_extract(measurement_id, "\\d+$")
+  )
+) |>
+left_join(
+  ambient_data,
+  by = "measurement_number",
+  relationship = "many-to-one"
+)    
     result_index <- result_index + 1
   }
 }
@@ -219,7 +236,7 @@ tewameter_qc |>
   select(
     Subject, measurement_date, measurement_id,
     retained, tewl_mean, daily_median,
-    absolute_relative_deviation, n_retained
+    absolute_relative_deviation, n_retained,
   ) |>
   head()
 
@@ -244,8 +261,7 @@ tewameter_qc <- tewameter_qc |>
 tewl_daily_final <- tewameter_qc |>
   group_by(
   Subject, measurement_date,
-  ID, Group, Stage, stage_key, StudyDay, Day
-) |>
+  ID, Group, Stage, stage_key, StudyDay, Day) |>
   summarise(
     n_before = sum(retained),
     n_excluded = sum(excluded_between_repeats),
@@ -256,6 +272,11 @@ tewl_daily_final <- tewameter_qc |>
     daily_median = if (n_retained > 0) {
       median(tewl_mean[retained_final])
     } else NA_real_,
+    ambient_temperature_c =
+  mean(ambient_temperature_c[retained_final], na.rm = TRUE),
+    
+    ambient_relative_humidity_pct =
+  mean(ambient_relative_humidity_pct[retained_final], na.rm = TRUE),
 
     .groups = "drop"
   )
@@ -275,45 +296,42 @@ tewl_daily_final |>
   ) |>
   print(n = Inf)
 
-# Standardize analysis visit labels
-tewl_daily_matched <- tewl_daily_final  |>
+# Standardize analysis study-day labels
+tewl_daily_matched <- tewl_daily_final |>
   mutate(
-    Stage_original = as.character(Stage),
-    stage_key_original = stage_key,
-
-    Stage = recode(
-      Stage_original,
-      "BDC-10" = "BDC-12",
-      "BDC-11" = "BDC-12",
-      "BDC10" = "BDC12",
-      "BDC11" = "BDC12",
-      "HDT50" = "HDT49",
-      "HDT56" = "HDT55"
-    ),
-
-    stage_key = recode(
-      stage_key,
-      "BDC10" = "BDC12",
-      "BDC11" = "BDC12",
-      "HDT50" = "HDT49",
-      "HDT56" = "HDT55"
+    StudyDay = recode(
+      as.character(StudyDay),
+      "Baseline_min10" = "Baseline_min12",
+      "Baseline_min11" = "Baseline_min12",
+      "Intervention_50" = "Intervention_49",
+      "Intervention_56" = "Intervention_55"
     )
+  )|>
+  select(-Day) |>
+  left_join(
+    lookup_clean |>
+      transmute(
+        ID = as.character(ID),
+        StudyDay = as.character(StudyDay),
+        Day
+      ) |>
+      distinct(),
+    by = c("ID", "StudyDay"),
+    relationship = "many-to-one"
   )
-
-# Check for duplicate subject-visit records
 tewl_daily_matched |>
-  count(Subject, stage_key) |>
-  filter(n > 1)
+  filter(is.na(Day)) |>
+  select(ID, StudyDay, Day)
+
+names(tewl_daily_matched)
+names(tewameter_qc)
+
+# Select final daily TEWL results
+tewl_clean <- tewl_daily_matched |>
+  select(ID, Group, StudyDay, Day, daily_median,ambient_temperature_c,ambient_relative_humidity_pct)
 
 # Save
 saveRDS(tewameter_qc, file.path(tewameter_output_dir, "tewameter_qc.RDS"))
-saveRDS(
-  tewl_daily_matched,
-  file.path(tewameter_output_dir, "tewl_daily_matched.RDS")
-)
-
-write_csv(
-  tewl_daily_matched,
-  file.path(tewameter_output_dir, "tewl_daily_matched.csv")
-)
-
+write_csv(tewameter_qc, file.path(tewameter_output_dir, "tewameter_qc.csv"))
+saveRDS(tewl_clean,file.path(tewameter_output_dir, "tewl_clean.RDS"))
+write_csv(tewl_clean,file.path(tewameter_output_dir, "tewl_clean.csv"))
