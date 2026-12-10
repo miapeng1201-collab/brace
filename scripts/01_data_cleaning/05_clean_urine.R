@@ -32,23 +32,31 @@ dir.create(
 # open data 
 urine_raw <- read_excel("data/Original_data/01 - GENERAL DATA/06 - URINE/Urine_Remeasured.xlsx")
 lookup_clean <- readRDS("data/processed_data/lookup/lookup_table.RDS")
-
-
- 
 # clean urine data
-
 str(urine_raw)
 urine_main <- urine_raw[-1, 1:20]
-
 names(urine_main) <- as.character(
   urine_raw[1, 1:20]
 )
 
-# Remove rows with no data in any column
+#O  HDT42 2times mor eve
+names(urine_main) <- as.character(
+  urine_raw[1, 1:20]
+)
+
+# Remove two confirmed duplicate records for O HDT42
 urine_main <- urine_main |>
-  filter(!if_all(everything(), is.na))
+  filter(
+    !(
+      Subject == "O" & Day == "HDT42" & Date == "45378" &
+        (
+          (Period == "mo" & Volume == "196") |
+          (Period == "dt" & Volume == "882")
+        )
+    )
+  )
 
-
+## U HDT46 HDT49 No evening urine
 ## U   HDT46 HDT49  No evening urine     
 urine_main |>
   filter(
@@ -56,9 +64,6 @@ urine_main |>
     is.na(suppressWarnings(as.numeric(Volume)))
   ) |>
   select(Subject, Day, Date, Period, Volume, Comment)
-
-
-
 urine_clean <- urine_main |>
   filter(!is.na(Subject), !is.na(Period)) |>
   # Correct D's visit label on 13 April 2023
@@ -76,18 +81,15 @@ urine_clean <- urine_main |>
   ) |>
   transmute(
     ID = as.factor(str_c("BRACE_", Subject)),
-
     StudyDay = case_when(
       str_detect(stage_key, "BDC") ~ str_replace(stage_key, "BDC", "Baseline_min"),
       str_detect(stage_key, "HDT") ~ str_replace(stage_key, "HDT", "Intervention_"),
       str_detect(stage_key, "R") ~ str_replace(stage_key, "R", "Recovery_")
     ),
-
     Date = as.Date(
       as.numeric(Date),
       origin = "1899-12-30"
     ),
-
     period = Period,
     urine_volume = as.numeric(na_if(Volume, "na")),
     comments = Comment,

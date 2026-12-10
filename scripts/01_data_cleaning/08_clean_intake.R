@@ -64,17 +64,9 @@ liquid_balance_C2 <- read_excel(
   )
 )
 
-
 lookup_clean <- readRDS(
   "data/processed_data/lookup/lookup_table.RDS"
 )
-
-str(nutrition_raw)
-str(liquid_balance_C1)
-str(liquid_balance_C2)
-
-
-
 
 # function
 normalize_stage_key <- function(stage) {
@@ -96,7 +88,6 @@ make_study_day <- function(stage_key) {
 
 
 ## cleaned intake data.
-
 nutrition_clean <- nutrition_raw |> 
   transmute(
   cohort,
@@ -162,8 +153,7 @@ nutrition_clean <- nutrition_raw |>
     fd_ug = `Fd (µg)`,
     iodine_ug = `Id (µg)`,
     copper_mg = `Cu (mg)`,
-    zinc_mg = `Zn (mg)`,
-    comments = Comments
+    zinc_mg = `Zn (mg)`
   )
   
 str(nutrition_clean)
@@ -210,13 +200,15 @@ liquid_balance_clean <- bind_rows(
 ) |>
   left_join(
     lookup_clean |>
-      distinct(ID, StudyDay, Group),
+      distinct(ID, StudyDay, Group,Day),
     by = c("ID", "StudyDay")
   )
 
+names(liquid_balance_clean)
 str(liquid_balance_clean)
-
-liquid_balance_clean$comments
+# Select final daily TEWL results
+liquid_balance_clean <- liquid_balance_clean|>
+  select(ID, Group, StudyDay, Day,total_liquid_intake_g,urine_output_g,liquid_balance_g)
 
 
 # Save cleaned nutrition and liquid balance datasets as CSV and RDS files.

@@ -281,13 +281,20 @@ bp_daily_clean <- bp_daily_clean |>
   relocate(cohort, ID, Group, Stage, stage_key, StudyDay, Day, Date, DateTime) |>
   arrange(ID, Day, Stage)
 
-write_csv(
-  bp_daily_clean,
-  file.path(bp_output_dir, "daily_blood_pressure_clean.csv")
+names(bp_daily_clean)
+
+# Retain identifiers and morning, evening, and daily mean measurements
+bp_daily_clean <- bp_daily_clean |>
+  select(ID, Group,StudyDay,Day,
+    systolic_AM_mean, diastolic_AM_mean, mean_bp_AM_mean, heart_rate_AM_mean,
+    systolic_PM_mean, diastolic_PM_mean, mean_bp_PM_mean, heart_rate_PM_mean,
+    systolic_day_mean, diastolic_day_mean, mean_bp_day_mean, heart_rate_day_mean
+  )
+
+bp_daily_clean$Day
+#Save
+write_csv(bp_daily_clean,file.path(bp_output_dir, "daily_blood_pressure_clean.csv")
 )
 
-saveRDS(
-  bp_daily_clean,
-  file.path(bp_output_dir, "daily_blood_pressure_clean.RDS")
-)
+saveRDS(bp_daily_clean,file.path(bp_output_dir, "daily_blood_pressure_clean.RDS"))
 

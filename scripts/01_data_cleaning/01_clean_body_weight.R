@@ -1,13 +1,13 @@
-# Body weight data cleaning: daily weight, DEXA, and MRI muscle
+# Body weight data cleaning: daily weight, DEXA, MRI muscle and anthropometry baseline
 # X. Peng
 #
 # This script processes three body-weight/body-composition data sources:
 # 1. Daily body weight
 # 2. DEXA body composition
 # 3. MRI thigh muscle
-#
+# 4. processes baseline age, height, and weight data collected at BDC-14.
 # Workflow:
-# raw data -> source-specific clean tables -> lookup-matched tables -> QC outputs
+# raw data -> source-specific clean tables -> lookup-matched tables
 # Bit more details
 # Raw data in data/Original_data/ are read only and never modified.
 
@@ -36,13 +36,13 @@ processed_dir <- "data/processed_data/01body_weight"
 daily_output_dir <- file.path(processed_dir, "daily_body_weight")
 dexa_output_dir <- file.path(processed_dir, "dexa_body_composition")
 mri_output_dir <- file.path(processed_dir, "mri_muscle")
+anthropometry_output_dir <- file.path(processed_dir, "anthropometry")
 lookup_output_dir <- "data/processed_data/lookup"
-qc_dir <- "results/qc/body_weight"
 
 dir.create(daily_output_dir, recursive = TRUE, showWarnings = FALSE)
 dir.create(dexa_output_dir, recursive = TRUE, showWarnings = FALSE)
 dir.create(mri_output_dir, recursive = TRUE, showWarnings = FALSE)
-dir.create(qc_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(anthropometry_output_dir, recursive = TRUE, showWarnings = FALSE)
 
 ## Open data ##
 lookup <- read_excel("data/processed_data/lookup/BRACE_subject_group_stage_day_lookup.xlsx")
@@ -50,12 +50,9 @@ daily_c1 <- read_excel("data/Original_data/01 - GENERAL DATA/03 - BODY WEIGHT/BR
 daily_c2 <- read_excel("data/Original_data/01 - GENERAL DATA/03 - BODY WEIGHT/BRACE_GEN_BODY-WEIGHT_ALLC2.xlsx")
 dexa <- read_excel("data/Original_data/05 - METABOLISM/01 - RMR & DEXA BODY COMPOSITION/RAW DATA/BRACE_BSM_DEXA_BODYCOMP_ALL.xlsx")
 mri <- read_excel("data/Original_data/05 - METABOLISM/02 - MRI MUSCLE/RAW DATA/BRACE_BSM_MRI_MUSCLE_ALL.xlsx")
+anthropometry <- read_excel("data/Original_data/01 - GENERAL DATA/01 - ANTHROMORPHOMETRY/BRACE_GEN_SUB-CHARACTERITICS_ALLC1.xlsx")
 
 #### Lookup table with subject IDs ####
-head(lookup)
-names(lookup)
-colnames(lookup)
-dim(lookup)
 str(lookup)
 
 lookup_clean <- lookup |> 
@@ -74,17 +71,10 @@ lookup_clean <- lookup |>
         TRUE ~ Group
       )
     )
-write.csv(lookup_clean, file.path(lookup_output_dir, "lookup_table.csv"))
-saveRDS(lookup_clean, file.path(lookup_output_dir, "lookup_table.RDS"))
 
-head(lookup_clean)
-dim(lookup_clean)
 str(lookup_clean)
-unique(lookup_clean$Group)
 
 #### Daily body weight ####
-head(daily_c1)
-dim(daily_c1)
 str(daily_c1)
 
 daily_c1_clean <- daily_c1 |>
@@ -107,8 +97,6 @@ daily_c1_clean <- daily_c1 |>
 head(daily_c1_clean)
 str(daily_c1_clean)
 
-
-head(daily_c2)
 str(daily_c2)
 tail(daily_c2[which(daily_c2$`Volunteer ID` == "Z" & daily_c2$`Study day - Jour d'étude` == "HDT37"),])
 
@@ -150,14 +138,10 @@ dim(daily_bw_merged2)
 dim(daily_bw_merged2)
 str(daily_bw_merged2)
 
-write_csv(daily_bw_merged2, file.path(daily_output_dir, "daily_body_weight_clean.csv"))
-saveRDS(daily_bw_merged2, file.path(daily_output_dir,"daily_body_weight_clean.RDS"))
-
 #### DEXA body composition ####
 colnames(dexa) <- colnames(dexa) |> str_to_lower() |> str_replace_all( " ", "_")
 
 dim(dexa)
-
 
 dexa_merged <- dexa |> 
   mutate(
@@ -171,9 +155,6 @@ head(dexa_merged)
 names(dexa_merged)
 dim(dexa_merged)
 
-write_csv(dexa_merged, file.path(dexa_output_dir, "dexa_clean.csv"))
-saveRDS(dexa_merged, file.path(dexa_output_dir, "dexa_clean.RDS"))
- 
 #### MRI thigh muscle ####
 colnames(mri) <- colnames(mri) |> str_replace_all("%", "percent") |> str_replace_all(" ", "_")
 colnames(mri)
@@ -197,7 +178,38 @@ mri_clean <- mri |>
 ) 
 names(mri_clean)
 str(mri_clean)
+
+# Antropometry
+# The C1 Excel file already contains C2 data.
+names(anthropometry)
+anthropometry_clean <- anthropometry |>
+  transmute(
+    ID = as.factor(str_c("BRACE_", Subjects)),
+    StudyDay = "Baseline_min14",
+    age_years = `Age\n(yrs)`,
+    height_cm = `Height (cm)`,
+    weight_kg = `Weight (kg)`
+  )|>
+  left_join(
+    lookup_clean |>
+      distinct(ID, Group),
+    by = "ID"
+  )
+str(anthropometry_clean)
+
+#Save
+write.csv(lookup_clean, file.path(lookup_output_dir, "lookup_table.csv"))
+saveRDS(lookup_clean, file.path(lookup_output_dir, "lookup_table.RDS"))
+
+write_csv(daily_bw_merged2, file.path(daily_output_dir, "daily_body_weight_clean.csv"))
+saveRDS(daily_bw_merged2, file.path(daily_output_dir,"daily_body_weight_clean.RDS"))
+
+write_csv(dexa_merged, file.path(dexa_output_dir, "dexa_clean.csv"))
+saveRDS(dexa_merged, file.path(dexa_output_dir, "dexa_clean.RDS"))
+
 write_csv(mri_clean, file.path(mri_output_dir, "body_weight_mri_clean.csv"))
 saveRDS(mri_clean, file.path(mri_output_dir, "body_weight_mri_clean.RDS"))
 
+write_csv(anthropometry_clean, file.path(anthropometry_output_dir,"anthropometry_clean.csv"))
+saveRDS(anthropometry_clean, file.path(anthropometry_output_dir, "anthropometry_clean.RDS"))
 
