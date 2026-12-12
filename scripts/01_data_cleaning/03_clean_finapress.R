@@ -40,29 +40,23 @@ finapres_raw_files <- list.files(
   str_subset("/N_Merger_AHD/", negate = TRUE)
 length(finapres_raw_files) # 3600 files
 
-finapres_file_index <- tibble(file= finapres_raw_files ) |> mutate(
-    Subject = str_match(
-      file,
-      "BRACE_SALT_FINAPRES_RAW_CSV_([^_]+)_"
-    )[, 2],
-    Stage_original = str_match(
-      file,
-      "BRACE_SALT_FINAPRES_RAW_CSV_[^_]+_([^_]+)_"
-    )[, 2],
+finapres_file_index <- tibble(file= finapres_raw_files) |> mutate(
+    Subject = str_match(file,"BRACE_SALT_FINAPRES_RAW_CSV_([^_]+)_")[, 2],
+    Stage = str_match(file,"BRACE_SALT_FINAPRES_RAW_CSV_[^_]+_([^_]+)_")[, 2],
     Stage = recode(
-      Stage_original,
+      Stage,
       "BDC-10" = "BDC-12",
       "BDC-11" = "BDC-12",
       "HDT50" = "HDT49",
-      "HDT56" = "HDT55"
+      "HDT56" = "HDT55",
+      "R1" = "R+1",
+      "R6" = "R+6",
+      "R12" = "R+12"
     ),
     stage_key = str_remove_all(Stage, "[-+]")
-  ) |> left_join(
-    lookup_clean,
-    by = c("Subject", "stage_key"),
-    relationship = "many-to-one",
-    suffix = c("", "_lookup")
-  )
+  ) |> 
+  # removed 3 arguments in the left_join below, don't seem to be needed
+  left_join(lookup_clean)
 head(finapres_file_index)
 names(finapres_file_index)
 
@@ -76,7 +70,8 @@ for (i in seq_len(nrow(finapres_file_index))) {
     dec = ".",
     na.strings = "",
     strip.white = TRUE,
-    check.names = FALSE
+    check.names = FALSE,
+    colClasses = c(NA, NA, NA, NA, "NULL") # skip the empty 5th column from the trailing ";"
   )
   data$Subject <- finapres_file_index$Subject[i]
   data$Stage <- finapres_file_index$Stage[i]
@@ -84,41 +79,37 @@ for (i in seq_len(nrow(finapres_file_index))) {
 }
 
 # Check BraCal results ----
-finapres_window_checks <- finapres_file_index
-finapres_window_checks$n_bracal <- NA_integer_
-finapres_window_checks$bracal_time <- NA_real_
-finapres_window_checks$t_end <- NA_real_
-finapres_window_checks$start_s <- NA_real_
-finapres_window_checks$stop_s <- NA_real_
-finapres_window_checks$n_window_rows <- NA_integer_
-finapres_window_checks$window_after_bracal <- NA
+window_checks <- vector("list", length(finapres_raw_data))
 
 for (i in seq_along(finapres_raw_data)) {
-  i <- 1
   data <- finapres_raw_data[[i]]
   result_rows <- grepl("BraCal:\\s*[0-9]", data[["Marker"]])
 
-  # Define analysis window
+  # Time of the last BraCal result
   n_bracal <- sum(result_rows)
+  bracal_time <- if (n_bracal > 0) max(data[["Time(sec)"]][result_rows]) else NA_real_
+
+  # Define analysis window
   t_end <- max(data[["Time(sec)"]], na.rm = TRUE)
   start_s <- t_end - 200
   stop_s <- t_end - 20
 
-
   # Select data within the analysis window
-  record <- finapres_window_checks |> filter(Stage == data$Stage[1] & Subject == data$Subject[1])
-  window <- data |> filter(between(.data[["Time(sec)"]], record$start_s[1], record$stop_s[1]))
-  finapres_window_checks$n_window_rows[i] <- nrow(window)
+  window <- data |> filter(between(.data[["Time(sec)"]], start_s, stop_s))
+  window_after_bracal <- if (nrow(window) > 0 && !is.na(bracal_time)) {
+    all(window[["Time(sec)"]] > bracal_time)
+  } else NA
 
-  if (nrow(window) > 0 && !is.na(record$bracal_time)) {
-    finapres_window_checks$window_after_bracal[i] <-
-      all(window[["Time(sec)"]] > record$bracal_time)
-  }
-
-  if (any(result_rows)) {
-    finapres_window_checks$bracal_time[i] <- max(data[["Time(sec)"]][result_rows])
-  }
+  window_checks[[i]] <- tibble(
+    Measurement = names(data)[2] |>
+      str_replace_all("[^A-Za-z0-9]+", "_") |>
+      str_remove("_$"),
+    n_bracal, bracal_time, t_end, start_s, stop_s,
+    n_window_rows = nrow(window),
+    window_after_bracal
+  )
 }
+finapres_window_checks <- bind_cols(finapres_file_index, bind_rows(window_checks))
 
 # Classify default-window checks ----
 finapres_window_checks <- finapres_window_checks |>
@@ -131,30 +122,17 @@ finapres_window_checks <- finapres_window_checks |>
     )
   )
 
-finapres_window_checks |>
-  count(bracal_status)
+finapres_window_checks |> count(bracal_status)
 
 finapres_window_checks |>
   filter(bracal_status != "after_bracal") |>
   count(Subject, Stage, bracal_status) |>
   arrange(Subject, Stage) |>
-  print(n = Inf)
-
-# Identify measurement variables ----
-finapres_window_checks$Measurement <- NA_character_
-
-for (i in seq_along(finapres_raw_data)) {
-  finapres_window_checks$Measurement[i] <-
-    names(finapres_raw_data[[i]])[2] |>
-    str_replace_all("[^A-Za-z0-9]+", "_") |>
-    str_remove("_$")
-}
+  print()
 
 # Calculate statistics for a specified time window
 summarise_finapres_window <- function(data, start_s, stop_s) {
-  window <- data |>
-    filter(between(.data[["Time(sec)"]], start_s, stop_s))
-
+  window <- data |> filter(between(.data[["Time(sec)"]], start_s, stop_s))
   values <- window[[2]]
   n_valid <- sum(!is.na(values))
 
@@ -187,7 +165,6 @@ finapres_time_results <- bind_cols(
   finapres_window_checks |> select(-n_window_rows),
   bind_rows(window_statistics)
 )
-
 
 # Flag candidate windows for manual review ----
 finapres_time_results <- finapres_time_results |>
@@ -262,8 +239,6 @@ finapres_plot_records <- bind_rows(
     mutate(plot_group = "Reference")
 )
 
-
-
 # Apply decisions after visual review ----
 finapres_final_results <- finapres_time_results |>
   mutate(
@@ -298,7 +273,6 @@ for (i in which(
 
   finapres_final_results[i, names(statistics)] <- statistics
 }
-
 dim(finapres_final_results)
 
 # Save candidate summaries and review inputs ----
@@ -306,5 +280,4 @@ saveRDS(finapres_time_results,file.path(finapress_output_dir, "finapres_time_res
 write_csv(finapres_time_results,file.path(finapress_output_dir, "finapres_time_results.csv"))
 saveRDS(finapres_final_results,file.path(finapress_output_dir, "finapres_final_results.RDS"))
 write_csv(finapres_final_results,file.path(finapress_output_dir, "finapres_final_results.csv"))
-
 write_csv(finapres_plot_records,file.path(finapress_output_dir, "finapres_plot_records.csv"))
