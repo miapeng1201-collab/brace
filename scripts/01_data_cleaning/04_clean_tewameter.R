@@ -79,41 +79,17 @@ for (file in tewameter_files) {
             summarise(
         n_total = n(),
         n_valid = sum(!is.na(tewl_g_m2_h)),
-
-        tewl_mean = if (n_valid > 0) {
-          mean(tewl_g_m2_h, na.rm = TRUE)
-        } else NA_real_,
-
-        tewl_median = if (n_valid > 0) {
-          median(tewl_g_m2_h, na.rm = TRUE)
-        } else NA_real_,
-
-        tewl_sd = if (n_valid >= 2) {
-          sd(tewl_g_m2_h, na.rm = TRUE)
-        } else NA_real_,
-
-        tewl_iqr = if (n_valid > 0) {
-          IQR(tewl_g_m2_h, na.rm = TRUE)
-        } else NA_real_,
-
-        tewl_min = if (n_valid > 0) {
-          min(tewl_g_m2_h, na.rm = TRUE)
-        } else NA_real_,
-
-        tewl_max = if (n_valid > 0) {
-          max(tewl_g_m2_h, na.rm = TRUE)
-        } else NA_real_,
-
-        cv_pct = if (!is.na(tewl_mean) && tewl_mean > 0) {
-          100 * tewl_sd / tewl_mean
-        } else NA_real_
+        tewl_mean = if (n_valid > 0) {mean(tewl_g_m2_h, na.rm = TRUE)} else NA_real_,
+        tewl_median = if (n_valid > 0) {median(tewl_g_m2_h, na.rm = TRUE)} else NA_real_,
+        tewl_sd = if (n_valid >= 2) {sd(tewl_g_m2_h, na.rm = TRUE)} else NA_real_,
+        tewl_iqr = if (n_valid > 0) {IQR(tewl_g_m2_h, na.rm = TRUE)} else NA_real_,
+        cv_pct = if (!is.na(tewl_mean) && tewl_mean > 0) {100 * tewl_sd / tewl_mean} else NA_real_
       ) |>
       mutate(
   source_file = file,
   measurement_id = names(raw_data)[start],
   measurement_number = as.integer(
-    str_extract(measurement_id, "\\d+$")
-  )
+    str_extract(measurement_id, "\\d+$"))
 ) |>
 left_join(
   ambient_data,
@@ -121,35 +97,21 @@ left_join(
   relationship = "many-to-one"
 )    
     result_index <- result_index + 1
-  }
-}
+  }}
 
 # Combine measurement results into one table
 tewameter_qc <- bind_rows(tewl_results)
-
 dim(tewameter_qc)
 table(tewameter_qc$n_valid)
 
-## Distinguish empty windows from entirely missing measurements ##
 tewameter_qc <- tewameter_qc |>
   mutate(
     qc_status = case_when(
       n_valid == 0 ~ "no_valid_data",
       n_valid < 13 ~ "insufficient_valid_records",
+      !is.finite(cv_pct) ~ "cv_unavailable",
+      cv_pct > 7.5 ~ "excluded_cv_over7.5",# The 7.5% threshold was selected after inspecting the CV histogram in script 02_05
       TRUE ~ "pending_review"
-    )
-  )
-
-table(tewameter_qc$qc_status, useNA = "ifany")
-
-# Classify measurements using the 7.5% within-window CV threshold
-## The 7.5% threshold was selected after inspecting the CV histogram in script 02_05
-tewameter_qc <- tewameter_qc |>
-  mutate(
-    qc_status = case_when(
-      qc_status == "pending_review" & cv_pct > 7.5 ~
-        "excluded_cv_over7.5",
-      TRUE ~ qc_status
     )
   )
 
@@ -200,15 +162,12 @@ tewl_daily_summary <- tewameter_qc |>
   summarise(
     n_total = n(),
     n_retained = sum(retained),
-
     daily_mean = if (n_retained > 0) {
       mean(tewl_mean[retained])
     } else NA_real_,
-
     daily_median = if (n_retained > 0) {
       median(tewl_mean[retained])
     } else NA_real_,
-
     .groups = "drop"
   )
 # Calculate each eligible measurement's deviation from the daily median
@@ -233,11 +192,7 @@ tewameter_qc <- tewameter_qc |>
   )
 
 tewameter_qc |>
-  select(
-    Subject, measurement_date, measurement_id,
-    retained, tewl_mean, daily_median,
-    absolute_relative_deviation, n_retained,
-  ) |>
+  select(Subject, measurement_date, measurement_id,retained, tewl_mean, daily_median,absolute_relative_deviation, n_retained,) |>
   head()
 
 # Exclude eligible measurements exceeding 20% deviation from the original daily median
@@ -266,9 +221,7 @@ tewl_daily_final <- tewameter_qc |>
     n_before = sum(retained),
     n_excluded = sum(excluded_between_repeats),
     n_retained = sum(retained_final),
-
     daily_median_before = first(daily_median),
-
     daily_median = if (n_retained > 0) {
       median(tewl_mean[retained_final])
     } else NA_real_,
@@ -325,10 +278,61 @@ tewl_daily_matched |>
 
 names(tewl_daily_matched)
 names(tewameter_qc)
-
 # Select final daily TEWL results
 tewl_clean <- tewl_daily_matched |>
   select(ID, Group, StudyDay, Day, daily_median,ambient_temperature_c,ambient_relative_humidity_pct)
+
+# Flag dates differing by more than 50% from both adjacent valid measurements
+tewl_neighbor_review <- tewl_clean |>
+  filter(is.finite(daily_median)) |>
+  arrange(ID, Day) |>
+  group_by(ID) |>
+  mutate(
+    previous_value = lag(daily_median),
+    next_value = lead(daily_median),
+    previous_change = if_else(
+      previous_value > 0,
+      abs(daily_median - previous_value) / previous_value,
+      NA_real_
+    ),
+    next_change = if_else(
+      next_value > 0,
+      abs(daily_median - next_value) / next_value,
+      NA_real_
+    ),
+    review_over50 = coalesce(
+      previous_change > 0.50 & next_change > 0.50,
+      FALSE
+    )
+  ) |>
+  ungroup()
+
+# Inspect dates flagged for review
+tewl_neighbor_review |>
+  filter(review_over50) |>
+  select(
+    ID, StudyDay, Day,
+    previous_value, daily_median, next_value,
+    previous_change, next_change
+  ) |>
+  print(n = Inf) #4
+
+# Exclude daily values flagged by both adjacent measurements
+tewl_clean <- tewl_clean |>
+  left_join(
+    tewl_neighbor_review |>
+      select(ID, Day, review_over50),
+    by = c("ID", "Day"),
+    relationship = "one-to-one"
+  ) |>
+  mutate(
+    daily_median = if_else(
+      coalesce(review_over50, FALSE),
+      NA_real_,
+      daily_median
+    )
+  )
+sum(tewl_clean$review_over50, na.rm = TRUE)
 
 # Save
 saveRDS(tewameter_qc, file.path(tewameter_output_dir, "tewameter_qc.RDS"))

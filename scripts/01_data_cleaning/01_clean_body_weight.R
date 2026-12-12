@@ -37,7 +37,6 @@ daily_output_dir <- file.path(processed_dir, "daily_body_weight")
 dexa_output_dir <- file.path(processed_dir, "dexa_body_composition")
 mri_output_dir <- file.path(processed_dir, "mri_muscle")
 anthropometry_output_dir <- file.path(processed_dir, "anthropometry")
-lookup_output_dir <- "data/processed_data/lookup"
 
 dir.create(daily_output_dir, recursive = TRUE, showWarnings = FALSE)
 dir.create(dexa_output_dir, recursive = TRUE, showWarnings = FALSE)
@@ -45,34 +44,12 @@ dir.create(mri_output_dir, recursive = TRUE, showWarnings = FALSE)
 dir.create(anthropometry_output_dir, recursive = TRUE, showWarnings = FALSE)
 
 ## Open data ##
-lookup <- read_excel("data/processed_data/lookup/BRACE_subject_group_stage_day_lookup.xlsx")
+lookup_clean <- readRDS("data/processed_data/lookup/lookup_table.RDS")
 daily_c1 <- read_excel("data/Original_data/01 - GENERAL DATA/03 - BODY WEIGHT/BRACE_GEN_BODY-WEIGHT_ALLC1.xlsx")
 daily_c2 <- read_excel("data/Original_data/01 - GENERAL DATA/03 - BODY WEIGHT/BRACE_GEN_BODY-WEIGHT_ALLC2.xlsx")
 dexa <- read_excel("data/Original_data/05 - METABOLISM/01 - RMR & DEXA BODY COMPOSITION/RAW DATA/BRACE_BSM_DEXA_BODYCOMP_ALL.xlsx")
 mri <- read_excel("data/Original_data/05 - METABOLISM/02 - MRI MUSCLE/RAW DATA/BRACE_BSM_MRI_MUSCLE_ALL.xlsx")
 anthropometry <- read_excel("data/Original_data/01 - GENERAL DATA/01 - ANTHROMORPHOMETRY/BRACE_GEN_SUB-CHARACTERITICS_ALLC1.xlsx")
-
-#### Lookup table with subject IDs ####
-str(lookup)
-
-lookup_clean <- lookup |> 
-    mutate(
-      ID = str_c("BRACE_", Subject), .after = Subject,
-      Group = as.factor(Group),
-      Stage = as.factor(Stage),
-      Subject = as.factor(Subject),
-      StudyDay = make_study_day(stage_key),
-      StudyDay = as.factor(StudyDay),
-      Date = as.Date(Date),
-      DateTime = as.POSIXct(DateTime),
-      Group= case_when(
-        Group == "ExAG" ~ "Exercise_Gravity",
-        Group == "Ex" ~ "Exercise",
-        TRUE ~ Group
-      )
-    )
-
-str(lookup_clean)
 
 #### Daily body weight ####
 str(daily_c1)
@@ -198,9 +175,6 @@ anthropometry_clean <- anthropometry |>
 str(anthropometry_clean)
 
 #Save
-write.csv(lookup_clean, file.path(lookup_output_dir, "lookup_table.csv"))
-saveRDS(lookup_clean, file.path(lookup_output_dir, "lookup_table.RDS"))
-
 write_csv(daily_bw_merged2, file.path(daily_output_dir, "daily_body_weight_clean.csv"))
 saveRDS(daily_bw_merged2, file.path(daily_output_dir,"daily_body_weight_clean.RDS"))
 
