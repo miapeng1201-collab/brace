@@ -13,8 +13,6 @@
 # 7. Recalculate daily medians, retaining days with only one or two measurements.
 # 8. Standardize visit labels and save QC records and final daily results.
 
-
-
 # Libraries
 library(tidyverse)
 library(readxl)
@@ -27,18 +25,17 @@ dir.create(tewameter_output_dir,recursive = TRUE,showWarnings = FALSE)
 tewameter_files <- list.files(
   path = c("data/Original_data/04 - TEWAMETER/C1/Tewameter","data/Original_data/04 - TEWAMETER/C2/Tewameter"),
   pattern = "\\.xlsx$",
-    recursive = TRUE,
-    full.names = TRUE)|>
-  str_subset("/test001/", negate = TRUE) |>
-  str_subset(
-    regex("Overview", ignore_case = TRUE),negate = TRUE
-  )
-
-length(tewameter_files)
+    recursive = TRUE,full.names = TRUE)|>
+  str_subset("/test001/|Overview", negate = TRUE) |>
+  setdiff(c(
+    "data/Original_data/04 - TEWAMETER/C1/Tewameter/A/2023_04_09_17_06_58_[02].xlsx",
+    "data/Original_data/04 - TEWAMETER/C1/Tewameter/B/2023_04_09_19_10_23_[02].xlsx"
+  ))
 
 lookup_clean <- readRDS("data/processed_data/lookup/lookup_table.RDS")
 
 # Extract mean TEWL values within 35–55 s
+length(tewameter_files)
 tewl_results <- list()
 result_index <- 1
 
@@ -116,7 +113,9 @@ tewameter_qc <- tewameter_qc |>
   )
 
 # Count measurements in each category
-tewameter_qc |> count(qc_status)
+tewameter_qc |>
+  count(qc_status) |>
+  mutate(percentage = round(n / sum(n) * 100, 2))
 
 # Extract matching keys and add lookup information
 tewameter_qc <- tewameter_qc |>
@@ -138,8 +137,7 @@ tewameter_qc <- tewameter_qc |>
       ) |>
       distinct(),
     by = c("Subject", "measurement_date"),
-    relationship = "many-to-one",
-    na_matches = "never"
+    relationship = "many-to-one"
   )
 
 # Check unmatched measurements
@@ -162,12 +160,8 @@ tewl_daily_summary <- tewameter_qc |>
   summarise(
     n_total = n(),
     n_retained = sum(retained),
-    daily_mean = if (n_retained > 0) {
-      mean(tewl_mean[retained])
-    } else NA_real_,
-    daily_median = if (n_retained > 0) {
-      median(tewl_mean[retained])
-    } else NA_real_,
+    daily_mean = if (n_retained > 0) {mean(tewl_mean[retained])} else NA_real_,
+    daily_median = if (n_retained > 0) {median(tewl_mean[retained])} else NA_real_,
     .groups = "drop"
   )
 # Calculate each eligible measurement's deviation from the daily median
@@ -199,24 +193,16 @@ tewameter_qc |>
 tewameter_qc <- tewameter_qc |>
   mutate(
     excluded_between_repeats =
-      retained &
-      n_retained >= 3 &
-      is.finite(absolute_relative_deviation) &
+      retained &n_retained >= 3 & is.finite(absolute_relative_deviation) &
       absolute_relative_deviation > 0.20,
-
     qc_status = if_else(
-      excluded_between_repeats,
-      "excluded_deviation_over20",
-      qc_status
+      excluded_between_repeats,"excluded_deviation_over20",qc_status
     ),
-
     retained_final = retained & !excluded_between_repeats
   )
 # Recalculate daily medians after between-repeat exclusions
 tewl_daily_final <- tewameter_qc |>
-  group_by(
-  Subject, measurement_date,
-  ID, Group, Stage, stage_key, StudyDay, Day) |>
+  group_by(Subject, measurement_date,ID, Group, Stage, stage_key, StudyDay, Day) |>
   summarise(
     n_before = sum(retained),
     n_excluded = sum(excluded_between_repeats),
@@ -225,12 +211,8 @@ tewl_daily_final <- tewameter_qc |>
     daily_median = if (n_retained > 0) {
       median(tewl_mean[retained_final])
     } else NA_real_,
-    ambient_temperature_c =
-  mean(ambient_temperature_c[retained_final], na.rm = TRUE),
-    
-    ambient_relative_humidity_pct =
-  mean(ambient_relative_humidity_pct[retained_final], na.rm = TRUE),
-
+    ambient_temperature_c =mean(ambient_temperature_c[retained_final], na.rm = TRUE),
+    ambient_relative_humidity_pct =mean(ambient_relative_humidity_pct[retained_final], na.rm = TRUE),
     .groups = "drop"
   )
 
@@ -276,8 +258,6 @@ tewl_daily_matched |>
   filter(is.na(Day)) |>
   select(ID, StudyDay, Day)
 
-names(tewl_daily_matched)
-names(tewameter_qc)
 # Select final daily TEWL results
 tewl_clean <- tewl_daily_matched |>
   select(ID, Group, StudyDay, Day, daily_median,ambient_temperature_c,ambient_relative_humidity_pct)
@@ -311,9 +291,7 @@ tewl_neighbor_review <- tewl_clean |>
 tewl_neighbor_review |>
   filter(review_over50) |>
   select(
-    ID, StudyDay, Day,
-    previous_value, daily_median, next_value,
-    previous_change, next_change
+    ID, StudyDay, Day,previous_value, daily_median, next_value,previous_change, next_change
   ) |>
   print(n = Inf) #4
 
