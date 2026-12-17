@@ -15,28 +15,26 @@ dir.create(lookup_output_dir, recursive = TRUE, showWarnings = FALSE)
 lookup <- read_excel(file.path(lookup_output_dir, "BRACE_subject_group_stage_day_lookup.xlsx"))
 
 # Prepare lookup information ----
-lookup_clean <- lookup |>
-  mutate(
-    ID = str_c("BRACE_", Subject), .after = Subject,
-    Group = as.factor(Group),
-    Stage = as.factor(Stage),
-    Subject = as.factor(Subject),
+lookup_clean <- lookup |>filter(Stage != "BDC-15")|>
+  transmute(
+    ID = str_c("BRACE_", Subject),
     StudyDay = case_when(
       str_detect(stage_key, "BDC") ~ str_replace(stage_key, "BDC", "Baseline_min"),
       str_detect(stage_key, "HDT") ~ str_replace(stage_key, "HDT", "Intervention_"),
       str_detect(stage_key, "R") ~ str_replace(stage_key, "R", "Recovery_")
     ),
-    StudyDay = as.factor(StudyDay),
-    Date = as.Date(Date),
-    DateTime = as.POSIXct(DateTime),
     Group = case_when(
       Group == "ExAG" ~ "Exercise_Gravity",
       Group == "Ex" ~ "Exercise",
       TRUE ~ Group
-    )
-  )
+    ), 
+    Day,
+    Date = as.Date(Date),
+    across(c(ID, Subject, Group), as.factor),
+    across(c(Stage, stage_key, StudyDay),~ fct_reorder(.x, Day)),
+  ) 
 
+names(lookup_clean)
 # Save ----
 write_csv(lookup_clean, file.path(lookup_output_dir, "lookup_table.csv"))
 saveRDS(lookup_clean, file.path(lookup_output_dir, "lookup_table.RDS"))
-

@@ -11,27 +11,11 @@
 # Bit more details
 # Raw data in data/Original_data/ are read only and never modified.
 
-# Libraries
+# Libraries ----
 library(tidyverse)
 library(readxl)
 
-# Functions
-normalize_stage_key <- function(stage) {
-  stage |> 
-    str_replace_all("[-+]", "") |> 
-    str_replace_all("\\s+", "") |> 
-    str_to_upper()
-}
-
-make_study_day <- function(stage_key) {
-  case_when(
-    str_detect(stage_key, "BDC") ~ str_replace(stage_key, "BDC", "Baseline_min"),
-    str_detect(stage_key, "HDT") ~ str_replace(stage_key, "HDT", "Intervention_"),
-    str_detect(stage_key, "R") ~ str_replace(stage_key, "R", "Recovery_")
-  )
-}
-
-#### Output directories ####
+# Output ----
 processed_dir <- "data/processed_data/01body_weight"
 daily_output_dir <- file.path(processed_dir, "daily_body_weight")
 dexa_output_dir <- file.path(processed_dir, "dexa_body_composition")
@@ -51,132 +35,122 @@ dexa <- read_excel("data/Original_data/05 - METABOLISM/01 - RMR & DEXA BODY COMP
 mri <- read_excel("data/Original_data/05 - METABOLISM/02 - MRI MUSCLE/RAW DATA/BRACE_BSM_MRI_MUSCLE_ALL.xlsx")
 anthropometry <- read_excel("data/Original_data/01 - GENERAL DATA/01 - ANTHROMORPHOMETRY/BRACE_GEN_SUB-CHARACTERITICS_ALLC1.xlsx")
 
-#### Daily body weight ####
-str(daily_c1)
-
-daily_c1_clean <- daily_c1 |>
+# Daily body weight ----
+daily_bw_clean <- bind_rows(
+  daily_c1 |>
+    select(
+      Subject = Record,
+      DateTime = `Date - Heure - Première prise de constantes`,
+      daily_body_weight_kg = `Poids - Weight (Kg):`
+    ),
+  daily_c2 |>
+    select(
+      Subject = `Volunteer ID`,
+      DateTime = `Date et heure - Date and Time`,
+      daily_body_weight_kg = `Poids - Weight (Kg)`
+    )
+) |>
   mutate(
-    cohort = "C1",
-    ID = as.factor(str_c("BRACE_",Record)),
-    Stage = str_extract(`Event Name`, "^[^ ]+"),
-    stage_key = normalize_stage_key(Stage),
-    StudyDay = make_study_day(stage_key),
-    StudyDay = as.factor(StudyDay),
-    DateTime = as.POSIXct(`Date - Heure - Première prise de constantes`),
     Date = as.Date(DateTime),
-    daily_body_weight_kg = as.numeric(`Poids - Weight (Kg):`),
-    measurement = "weighing scale",
-    )|> 
+    daily_body_weight_kg = as.numeric(
+      na_if(daily_body_weight_kg, "ND")
+    ))
+
+# Match with lookup table
+daily_bw_merged <- lookup_clean |>
+  left_join(
+    daily_bw_clean,
+    by = c("Subject", "Date"),
+    na_matches = "never",
+    relationship = "one-to-one"
+  ) |>
+  mutate(measurement = "weighing scale") |> 
+  select(ID,StudyDay,Day,Group,daily_body_weight_kg,measurement)
+
+str(daily_bw_merged)
+dim(daily_bw_merged)
+daily_bw_merged |>filter(is.na(daily_body_weight_kg))#5
+
+# DEXA body composition ----
+dexa_clean <- dexa |>
   select(
-    cohort, ID, StudyDay,daily_body_weight_kg,Subject = Record,stage_key,
-    Date, DateTime, measurement)
+    Subject = LAST_NAME,
+    Date = SCAN_DATE,
+    BRAIN_FAT:WBTOT_PFAT
+  ) |>
+  mutate(Date = as.Date(Date))
 
-head(daily_c1_clean)
-str(daily_c1_clean)
+# Match with lookup table
+dexa_merged <- dexa_clean |>
+  left_join(
+    lookup_clean,
+    by = c("Subject", "Date"),
+    na_matches = "never",
+    relationship = "one-to-one"
+  ) |> select(ID,StudyDay,Day,Group,BRAIN_FAT:WBTOT_PFAT)
 
-str(daily_c2)
-tail(daily_c2[which(daily_c2$`Volunteer ID` == "Z" & daily_c2$`Study day - Jour d'étude` == "HDT37"),])
+# Check merged data
+str(dexa_merged)
+dim(dexa_merged)
+colSums(is.na(dexa_merged))
 
-daily_c2_clean <- daily_c2 |> 
+# MRI thigh muscle ----
+str(mri)
+mri_clean <- mri |>
+  select(
+    Subject = subject_long,
+    Stage = timepoint_long,
+    total_thigh_fat_free_muscle_volume_l = `tot volume`
+  ) |>
   mutate(
-    cohort = "C2",
-    Subject = as.factor(`Volunteer ID`),
-    ID = as.factor(str_c("BRACE_",Subject)),
-    stage_key = normalize_stage_key(`Study day - Jour d'étude`),
-    StudyDay = make_study_day(stage_key),
-    DateTime = as.POSIXct(`Date et heure - Date and Time`),
-    Date = as.Date(DateTime),
-    daily_body_weight_kg = as.numeric(`Poids - Weight (Kg)`), # two missings ND Z HDT37; Y HDT37
-    measurement = "weighing scale"
-  ) |> 
-  select(
-    cohort, ID, StudyDay, daily_body_weight_kg, Subject, stage_key,
-    Date, DateTime, measurement)
-
-head(daily_c2_clean)
-names(daily_c2_clean)
-names(daily_c1_clean)
-str(daily_c1_clean)
-str(daily_c2)
-
-daily_bw_merged <- bind_rows(daily_c1_clean, daily_c2_clean)
-names(daily_bw_merged)
-
-daily_bw_merged2 <- daily_bw_merged |> 
-left_join(
-    lookup_clean |> 
-      select(ID, stage_key, Group),
-    by = c("ID","stage_key")
+    Stage = recode(
+      Stage,
+      "PRE" = "BDC-9",
+      "POST" = "HDT52"
+    )
   )
 
-names(daily_bw_merged2)
-head(daily_bw_merged2)
-dim(daily_bw_merged2)
-dim(daily_bw_merged2)
-str(daily_bw_merged2)
+# Match with lookup table
+mri_merged <- mri_clean |>
+  left_join(
+    lookup_clean,
+    by = c("Subject", "Stage"),
+    na_matches = "never",
+    relationship = "one-to-one"
+  ) |>
+  select(
+    ID, StudyDay, Day, Group,
+    total_thigh_fat_free_muscle_volume_l
+  )
 
-#### DEXA body composition ####
-colnames(dexa) <- colnames(dexa) |> str_to_lower() |> str_replace_all( " ", "_")
+# Check merged data
+str(mri_merged)
+dim(mri_merged)
+colSums(is.na(mri_merged))
 
-dim(dexa)
-
-dexa_merged <- dexa |> 
-  mutate(
-    ID = str_c("BRACE_", last_name),
-    cohort = str_remove_all(first_name, "BRACE "),
-    stage_key = normalize_stage_key(study_day),
-  ) |> 
-  select(-last_name, -first_name, -birthdate, -sex, -pfile_name) |> 
-  left_join(lookup_clean)
-head(dexa_merged)
-names(dexa_merged)
-dim(dexa_merged)
-
-#### MRI thigh muscle ####
-colnames(mri) <- colnames(mri) |> str_replace_all("%", "percent") |> str_replace_all(" ", "_")
-colnames(mri)
-str(mri)
-
-mri_clean <- mri |> 
-  transmute(ID = str_c("BRACE_", subject_long ),
-          Group= case_when(
-            group_long == "AGB" ~ "Exercise_Gravity",
-            group_long == "B" ~ "Exercise",
-            group_long == "CTRL" ~ "Control",
-            TRUE ~ group_long
-          ),
-         StudyDay= recode(
-     timepoint_long,
-      "POST" = "Intervention_52",
-      "PRE"  = "Baseline_min9"
-    ),
-          total_thigh_fat_free_muscle_volume_l = tot_volume,
-          total_thigh_muscle_fat_infiltration_percent = tot_percent
-) 
-names(mri_clean)
-str(mri_clean)
-
-# Antropometry
+# Anthropometry ----
 # The C1 Excel file already contains C2 data.
-names(anthropometry)
 anthropometry_clean <- anthropometry |>
-  transmute(
-    ID = as.factor(str_c("BRACE_", Subjects)),
-    StudyDay = "Baseline_min14",
+  select(
+    Subject = Subjects,
     age_years = `Age\n(yrs)`,
     height_cm = `Height (cm)`,
     weight_kg = `Weight (kg)`
   )|>
   left_join(
     lookup_clean |>
-      distinct(ID, Group),
-    by = "ID"
-  )
-str(anthropometry_clean)
+      filter(Stage == "BDC-14"),
+    by = "Subject",
+    relationship = "one-to-one"
+  ) |>
+  select(ID, StudyDay, Day, Group, age_years, height_cm, weight_kg)
 
-#Save
-write_csv(daily_bw_merged2, file.path(daily_output_dir, "daily_body_weight_clean.csv"))
-saveRDS(daily_bw_merged2, file.path(daily_output_dir,"daily_body_weight_clean.RDS"))
+str(anthropometry_clean)
+colSums(is.na(anthropometry_clean))
+
+#Save ----
+write_csv(daily_bw_merged, file.path(daily_output_dir, "daily_body_weight_clean.csv"))
+saveRDS(daily_bw_merged, file.path(daily_output_dir,"daily_body_weight_clean.RDS"))
 
 write_csv(dexa_merged, file.path(dexa_output_dir, "dexa_clean.csv"))
 saveRDS(dexa_merged, file.path(dexa_output_dir, "dexa_clean.RDS"))

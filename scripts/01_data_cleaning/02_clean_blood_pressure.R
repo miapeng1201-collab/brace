@@ -1,300 +1,172 @@
 # Daily blood pressure data cleaning
-# Corrected version of 02_clean_blood_pressure.R
+# 
+# X. Peng
 
-# Libraries
+# Libraries ----
 library(tidyverse)
 library(readxl)
 
-# Functions
-normalize_stage_key <- function(stage) {
-  stage |>
-    str_replace_all("[-+]", "") |>
-    str_replace_all("\\s+", "") |>
-    str_to_upper()
-}
-
-make_study_day <- function(stage_key) {
-  case_when(
-    str_detect(stage_key, "^BDC") ~ str_replace(stage_key, "^BDC", "Baseline_min"),
-    str_detect(stage_key, "^HDT") ~ str_replace(stage_key, "^HDT", "Intervention_"),
-    str_detect(stage_key, "^R") ~ str_replace(stage_key, "^R", "Recovery_"),
-    TRUE ~ NA_character_
-  )
-}
-
-# Average morning and evening; return NA if both are missing
-daily_mean <- function(am, pm) {
-  result <- rowMeans(cbind(am, pm), na.rm = TRUE)
-  result[is.nan(result)] <- NA_real_
-  result
-}
-
-mean_available <- function(...) {
-  result <- rowMeans(cbind(...), na.rm = TRUE)
-  result[is.nan(result)] <- NA_real_
-  result
-}
-
-n_available <- function(...) {
-  rowSums(!is.na(cbind(...)))
-}
-
-#### Output directories ####
+# Output ----
 bp_output_dir <- "data/processed_data/02_blood_pressure"
 dir.create(bp_output_dir, recursive = TRUE, showWarnings = FALSE)
 
-## Open data ##
-bp_daily_C1 <- read_excel(
-  file.path(
-    "data/Original_data/01 - GENERAL DATA/07 - VITAL SIGNS",
-    "BRACE_GEN_VITAL-SIGNS_ALLC1.xlsx"
-  ),
-  sheet = "original data",
-  na = c("", "NA", "ND")
-)
+#Open data  ----
+lookup_clean <- readRDS("data/processed_data/lookup/lookup_table.RDS") 
+bp_daily_C1 <- read_excel(file.path("data/Original_data/01 - GENERAL DATA/07 - VITAL SIGNS","BRACE_GEN_VITAL-SIGNS_ALLC1.xlsx"),
+  sheet = "original data")
 
-bp_daily_C2 <- read_excel(
-  file.path(
-    "data/Original_data/01 - GENERAL DATA/07 - VITAL SIGNS",
-    "BRACE_GEN_VITAL-SIGNS_ALLC2.xlsx"
-  ),
-  sheet = "VITAL SIGNS C2",
-  na = c("", "NA", "ND")
-) |>
-  mutate(
-    across(
-      matches("Systolic PA|Diastolic PA|Mean BP|Heart Rate"),
-      ~ parse_double(as.character(.x), na = c("", "NA", "ND"))
-    )
-  )
+bp_daily_C2 <- read_excel(file.path("data/Original_data/01 - GENERAL DATA/07 - VITAL SIGNS","BRACE_GEN_VITAL-SIGNS_ALLC2.xlsx"),
+  na = c("", "NA", "ND"))
 
-lookup_clean <- readRDS("data/processed_data/lookup/lookup_table.RDS") |>
-  mutate(
-    ID = as.character(ID),
-    StudyDay = as.character(StudyDay)
-  )
+str(bp_daily_C1)
+str(bp_daily_C2)
 
-### Clean C1 ####
-bp_daily_C1_clean <- bp_daily_C1 |>
-  mutate(
-    cohort = "C1",
-    ID = str_c("BRACE_", Record),
-    Stage = str_extract(`Event Name`, "^[^ ]+"),
-    stage_key = normalize_stage_key(Stage),
-    StudyDay = make_study_day(stage_key)
-  ) |>
+# Clean C1 ----
+
+# Morning measurements
+bp_c1_am <- bp_daily_C1 |>
   select(
-    cohort, ID, Stage, stage_key, StudyDay,
-    contains(c("Systolic PA", "Diastolic PA", "Mean BP", "Heart Rate"))
+    Subject = Record,
+    Stage = `Event Name`,
+    DateTime = `Date - Heure - Première prise de constantes`,
+
+    SBP_1 = `Systolic PA (mmHg):`,
+    DBP_1 = `Diastolic PA (mmHg):`,
+    MAP_1 = `PA moyenne - Mean BP (mmHg)`,
+    HR_1 = `Rythme Cardiaque - Heart Rate (bpm):`,
+
+    SBP_2 = `Systolic PA (mmHg):_1`,
+    DBP_2 = `Diastolic PA (mmHg):_2`,
+    MAP_2 = `PA moyenne - Mean BP (mmHg)_3`,
+    HR_2 = `Rythme Cardiaque - Heart Rate (bpm):_4`,
+
+    SBP_3 = `Systolic PA (mmHg):_5`,
+    DBP_3 = `Diastolic PA (mmHg):_6`,
+    MAP_3 = `PA moyenne - Mean BP (mmHg)_7`,
+    HR_3 = `Rythme Cardiaque - Heart Rate (bpm):_8`
+  )
+
+# Evening measurements
+bp_c1_pm <- bp_daily_C1 |>
+  select(
+    Subject = Record,
+    Stage = `Event Name`,
+    DateTime = `Date - Heure - 1ere prise de constantes`,
+
+    SBP_1 = `Systolic PA (mmHg):_10`,
+    DBP_1 = `Diastolic PA (mmHg):_11`,
+    MAP_1 = `PA moyenne - Mean BP (mmHg)_12`,
+    HR_1 = `Rythme Cardiaque - Heart Rate (bpm):_13`,
+
+    SBP_2 = `Systolic PA (mmHg):_15`,
+    DBP_2 = `Diastolic PA (mmHg):_14`,
+    MAP_2 = `PA moyenne - Mean BP (mmHg)_16`,
+    HR_2 = `Rythme Cardiaque - Heart Rate (bpm):_17`,
+
+    SBP_3 = `Systolic PA (mmHg):_18`,
+    DBP_3 = `Diastolic PA (mmHg):_19`,
+    MAP_3 = `PA moyenne - Mean BP (mmHg)_20`,
+    HR_3 = `Rythme Cardiaque - Heart Rate (bpm):_21`
+  )
+
+bp_c1_clean <- bind_rows(AM = bp_c1_am,PM = bp_c1_pm,.id = "Period") |>
+  mutate(Stage = str_extract(Stage, "^[^ ]+") )
+
+str(bp_c1_clean)
+dim(bp_c1_clean)
+
+# Clean C2 ----
+bp_c2_clean <- bp_daily_C2 |>
+  select(
+    Subject = `Volunteer ID`,
+    Stage = `Event Name`,
+    DateTime = `Date - Heure - 1ere prise de constantes`,
+
+    SBP_1 = `Systolic PA (mmHg)`,
+    DBP_1 = `Diastolic PA (mmHg)`,
+    MAP_1 = `PA moyenne - Mean BP (mmHg)`,
+    HR_1 = `Rythme Cardiaque - Heart Rate (bpm)`,
+
+    SBP_2 = `Systolic PA (mmHg) 2`,
+    DBP_2 = `Diastolic PA (mmHg) 2`,
+    MAP_2 = `PA moyenne - Mean BP (mmHg) 2`,
+    HR_2 = `Rythme Cardiaque - Heart Rate (bpm) 2`,
+
+    SBP_3 = `Systolic PA (mmHg) 3`,
+    DBP_3 = `Diastolic PA (mmHg) 3`,
+    MAP_3 = `PA moyenne - Mean BP (mmHg) 3`,
+    HR_3 = `Rythme Cardiaque - Heart Rate (bpm) 3`
   ) |>
-  rename_with(
-    \(x) {
-      measure <- case_when(
-        str_detect(x, "Systolic") ~ "systolic",
-        str_detect(x, "Diastolic") ~ "diastolic",
-        str_detect(x, "Mean BP") ~ "mean_bp",
-        str_detect(x, "Heart Rate") ~ "heart_rate"
-      )
-
-      suffix <- coalesce(as.integer(str_extract(x, "\\d+$")), 0L)
-      occasion <- case_when(
-        suffix == 0 ~ "AM_1",
-        between(suffix, 1, 4) ~ "AM_2",
-        between(suffix, 5, 8) ~ "AM_3",
-        between(suffix, 10, 13) ~ "PM_1",
-        between(suffix, 14, 17) ~ "PM_2",
-        between(suffix, 18, 21) ~ "PM_3"
-      )
-
-      paste(measure, occasion, sep = "_")
-    },
-    .cols = contains(c("Systolic PA", "Diastolic PA", "Mean BP", "Heart Rate"))
-  )
-
-timepoint_means_C1 <- bp_daily_C1_clean |>
-  transmute(
-    systolic_AM_mean = mean_available(systolic_AM_1, systolic_AM_2, systolic_AM_3),
-    diastolic_AM_mean = mean_available(diastolic_AM_1, diastolic_AM_2, diastolic_AM_3),
-    mean_bp_AM_mean = mean_available(mean_bp_AM_1, mean_bp_AM_2, mean_bp_AM_3),
-    heart_rate_AM_mean = mean_available(heart_rate_AM_1, heart_rate_AM_2, heart_rate_AM_3),
-    systolic_AM_n = n_available(systolic_AM_1, systolic_AM_2, systolic_AM_3),
-    diastolic_AM_n = n_available(diastolic_AM_1, diastolic_AM_2, diastolic_AM_3),
-    mean_bp_AM_n = n_available(mean_bp_AM_1, mean_bp_AM_2, mean_bp_AM_3),
-    heart_rate_AM_n = n_available(heart_rate_AM_1, heart_rate_AM_2, heart_rate_AM_3),
-    systolic_PM_mean = mean_available(systolic_PM_1, systolic_PM_2, systolic_PM_3),
-    diastolic_PM_mean = mean_available(diastolic_PM_1, diastolic_PM_2, diastolic_PM_3),
-    mean_bp_PM_mean = mean_available(mean_bp_PM_1, mean_bp_PM_2, mean_bp_PM_3),
-    heart_rate_PM_mean = mean_available(heart_rate_PM_1, heart_rate_PM_2, heart_rate_PM_3),
-    systolic_PM_n = n_available(systolic_PM_1, systolic_PM_2, systolic_PM_3),
-    diastolic_PM_n = n_available(diastolic_PM_1, diastolic_PM_2, diastolic_PM_3),
-    mean_bp_PM_n = n_available(mean_bp_PM_1, mean_bp_PM_2, mean_bp_PM_3),
-    heart_rate_PM_n = n_available(heart_rate_PM_1, heart_rate_PM_2, heart_rate_PM_3)
-  )
-
-daily_means_C1 <- timepoint_means_C1 |>
-  transmute(
-    systolic_day_mean = daily_mean(systolic_AM_mean, systolic_PM_mean),
-    diastolic_day_mean = daily_mean(diastolic_AM_mean, diastolic_PM_mean),
-    mean_bp_day_mean = daily_mean(mean_bp_AM_mean, mean_bp_PM_mean),
-    heart_rate_day_mean = daily_mean(heart_rate_AM_mean, heart_rate_PM_mean),
-    systolic_day_n = systolic_AM_n + systolic_PM_n,
-    diastolic_day_n = diastolic_AM_n + diastolic_PM_n,
-    mean_bp_day_n = mean_bp_AM_n + mean_bp_PM_n,
-    heart_rate_day_n = heart_rate_AM_n + heart_rate_PM_n
-  )
-
-bp_daily_C1_clean <- bind_cols(
-  bp_daily_C1_clean,
-  timepoint_means_C1,
-  daily_means_C1
-)
-
-### Clean C2 ####
-bp_daily_C2_AM <- bp_daily_C2 |>
-  filter(as.integer(format(`Date - Heure - 1ere prise de constantes`, "%H")) < 12)
-
-bp_daily_C2_PM <- bp_daily_C2 |>
-  filter(as.integer(format(`Date - Heure - 1ere prise de constantes`, "%H")) >= 12)
-
-bp_daily_C2_AM_clean <- bp_daily_C2_AM |>
   mutate(
-    cohort = "C2",
-    ID = str_c("BRACE_", `Volunteer ID`),
-    Stage = str_extract(`Event Name`, "^[^ ]+"),
-    stage_key = normalize_stage_key(Stage),
-    StudyDay = make_study_day(stage_key),
-    datetime_AM_1 = `Date - Heure - 1ere prise de constantes`,
-    temperature_AM = `Temperature (Celsius)`,
-    systolic_AM_1 = `Systolic PA (mmHg)`,
-    diastolic_AM_1 = `Diastolic PA (mmHg)`,
-    mean_bp_AM_1 = `PA moyenne - Mean BP (mmHg)`,
-    heart_rate_AM_1 = `Rythme Cardiaque - Heart Rate (bpm)`,
-    datetime_AM_2 = `Date - Heure - 2nd prise de constantes`,
-    systolic_AM_2 = `Systolic PA (mmHg) 2`,
-    diastolic_AM_2 = `Diastolic PA (mmHg) 2`,
-    mean_bp_AM_2 = `PA moyenne - Mean BP (mmHg) 2`,
-    heart_rate_AM_2 = `Rythme Cardiaque - Heart Rate (bpm) 2`,
-    datetime_AM_3 = `Date - Heure - 3ème prise de constantes (Optionnelle)`,
-    systolic_AM_3 = `Systolic PA (mmHg) 3`,
-    diastolic_AM_3 = `Diastolic PA (mmHg) 3`,
-    mean_bp_AM_3 = `PA moyenne - Mean BP (mmHg) 3`,
-    heart_rate_AM_3 = `Rythme Cardiaque - Heart Rate (bpm) 3`,
-    comments_AM = `Commentaires - Comments`
-  ) |>
-  select(cohort, ID, Stage, stage_key, StudyDay, matches("_AM"))
+  Period = if_else(hour(DateTime) < 12, "AM", "PM")
+)
 
-bp_daily_C2_PM_clean <- bp_daily_C2_PM |>
+str(bp_c2_clean)
+dim(bp_c2_clean)
+# Combine C1 and C2 ----
+bp_clean <- bind_rows(bp_c1_clean, bp_c2_clean)
+str(bp_clean)
+dim(bp_clean)
+colSums(is.na(bp_clean))
+
+# Check missing periods and duplicate sessions ----
+bp_clean |> filter(is.na(Period))#O HDT10;P	HDT49
+
+# Average available readings within each session ----
+mean_available <- function(x) {
+  if (all(is.na(x))) NA_real_ else mean(x, na.rm = TRUE)
+}
+
+bp_period <- bp_clean |>
+  filter(!is.na(Period)) |>
+  pivot_longer(
+    SBP_1:HR_3,
+    names_to = c(".value", "reading"),
+    names_sep = "_"
+  ) |>
+  group_by(Subject, Stage, Period) |>
+  summarise(
+    across(SBP:HR, mean_available),
+    .groups = "drop"
+  )
+
+# Combine morning and evening measurements ----
+bp_daily <- bp_period |>
+  pivot_wider(
+    names_from = Period,
+    values_from = c(SBP, DBP, MAP, HR) )
+
+colSums(is.na(bp_daily))
+# Calculate daily means ----
+bp_daily <- bp_daily |>
   mutate(
-    cohort = "C2",
-    ID = str_c("BRACE_", `Volunteer ID`),
-    Stage = str_extract(`Event Name`, "^[^ ]+"),
-    stage_key = normalize_stage_key(Stage),
-    StudyDay = make_study_day(stage_key),
-    datetime_PM_1 = `Date - Heure - 1ere prise de constantes`,
-    temperature_PM = `Temperature (Celsius)`,
-    systolic_PM_1 = `Systolic PA (mmHg)`,
-    diastolic_PM_1 = `Diastolic PA (mmHg)`,
-    mean_bp_PM_1 = `PA moyenne - Mean BP (mmHg)`,
-    heart_rate_PM_1 = `Rythme Cardiaque - Heart Rate (bpm)`,
-    datetime_PM_2 = `Date - Heure - 2nd prise de constantes`,
-    systolic_PM_2 = `Systolic PA (mmHg) 2`,
-    diastolic_PM_2 = `Diastolic PA (mmHg) 2`,
-    mean_bp_PM_2 = `PA moyenne - Mean BP (mmHg) 2`,
-    heart_rate_PM_2 = `Rythme Cardiaque - Heart Rate (bpm) 2`,
-    datetime_PM_3 = `Date - Heure - 3ème prise de constantes (Optionnelle)`,
-    systolic_PM_3 = `Systolic PA (mmHg) 3`,
-    diastolic_PM_3 = `Diastolic PA (mmHg) 3`,
-    mean_bp_PM_3 = `PA moyenne - Mean BP (mmHg) 3`,
-    heart_rate_PM_3 = `Rythme Cardiaque - Heart Rate (bpm) 3`,
-    comments_PM = `Commentaires - Comments`
-  ) |>
-  select(cohort, ID, Stage, stage_key, StudyDay, matches("_PM"))
+    SBP_daily = rowMeans(pick(SBP_AM, SBP_PM), na.rm = TRUE),
+    DBP_daily = rowMeans(pick(DBP_AM, DBP_PM), na.rm = TRUE),
+    MAP_daily = rowMeans(pick(MAP_AM, MAP_PM), na.rm = TRUE),
+    HR_daily = rowMeans(pick(HR_AM, HR_PM), na.rm = TRUE),
+    across(ends_with("_daily"), ~ na_if(.x, NaN)))
 
-bp_daily_C2_clean <- full_join(
-  bp_daily_C2_AM_clean,
-  bp_daily_C2_PM_clean,
-  by = c("cohort", "ID", "Stage", "stage_key", "StudyDay"),
-  relationship = "one-to-one"
-)
 
-timepoint_means_C2 <- bp_daily_C2_clean |>
-  transmute(
-    systolic_AM_mean = mean_available(systolic_AM_1, systolic_AM_2, systolic_AM_3),
-    diastolic_AM_mean = mean_available(diastolic_AM_1, diastolic_AM_2, diastolic_AM_3),
-    mean_bp_AM_mean = mean_available(mean_bp_AM_1, mean_bp_AM_2, mean_bp_AM_3),
-    heart_rate_AM_mean = mean_available(heart_rate_AM_1, heart_rate_AM_2, heart_rate_AM_3),
-    systolic_AM_n = n_available(systolic_AM_1, systolic_AM_2, systolic_AM_3),
-    diastolic_AM_n = n_available(diastolic_AM_1, diastolic_AM_2, diastolic_AM_3),
-    mean_bp_AM_n = n_available(mean_bp_AM_1, mean_bp_AM_2, mean_bp_AM_3),
-    heart_rate_AM_n = n_available(heart_rate_AM_1, heart_rate_AM_2, heart_rate_AM_3),
-    systolic_PM_mean = mean_available(systolic_PM_1, systolic_PM_2, systolic_PM_3),
-    diastolic_PM_mean = mean_available(diastolic_PM_1, diastolic_PM_2, diastolic_PM_3),
-    mean_bp_PM_mean = mean_available(mean_bp_PM_1, mean_bp_PM_2, mean_bp_PM_3),
-    heart_rate_PM_mean = mean_available(heart_rate_PM_1, heart_rate_PM_2, heart_rate_PM_3),
-    systolic_PM_n = n_available(systolic_PM_1, systolic_PM_2, systolic_PM_3),
-    diastolic_PM_n = n_available(diastolic_PM_1, diastolic_PM_2, diastolic_PM_3),
-    mean_bp_PM_n = n_available(mean_bp_PM_1, mean_bp_PM_2, mean_bp_PM_3),
-    heart_rate_PM_n = n_available(heart_rate_PM_1, heart_rate_PM_2, heart_rate_PM_3)
-  )
-
-daily_means_C2 <- timepoint_means_C2 |>
-  transmute(
-    systolic_day_mean = daily_mean(systolic_AM_mean, systolic_PM_mean),
-    diastolic_day_mean = daily_mean(diastolic_AM_mean, diastolic_PM_mean),
-    mean_bp_day_mean = daily_mean(mean_bp_AM_mean, mean_bp_PM_mean),
-    heart_rate_day_mean = daily_mean(heart_rate_AM_mean, heart_rate_PM_mean),
-    systolic_day_n = systolic_AM_n + systolic_PM_n,
-    diastolic_day_n = diastolic_AM_n + diastolic_PM_n,
-    mean_bp_day_n = mean_bp_AM_n + mean_bp_PM_n,
-    heart_rate_day_n = heart_rate_AM_n + heart_rate_PM_n
-  )
-
-bp_daily_C2_clean <- bind_cols(
-  bp_daily_C2_clean,
-  timepoint_means_C2,
-  daily_means_C2
-)
-
-### Combine C1 and C2 ####
-bp_daily_clean <- bind_rows(
-  bp_daily_C1_clean,
-  bp_daily_C2_clean
-)
-
-subject_groups <- lookup_clean |>
-  distinct(ID, Group)
-
-bp_daily_clean <- bp_daily_clean |>
+# Match with lookup table ----
+bp_daily_clean <- lookup_clean |>
   left_join(
-    lookup_clean |> select(ID, StudyDay, Group, Day, Date, DateTime),
-    by = c("ID", "StudyDay"),
-    relationship = "many-to-one"
+    bp_daily,
+    by = c("Subject", "Stage"),
+    relationship = "one-to-one"
   ) |>
-  left_join(
-    subject_groups,
-    by = "ID",
-    suffix = c("", "_subject"),
-    relationship = "many-to-one"
-  ) |>
-  mutate(Group = coalesce(Group, Group_subject)) |>
-  select(-Group_subject) |>
-  relocate(cohort, ID, Group, Stage, stage_key, StudyDay, Day, Date, DateTime) |>
-  arrange(ID, Day, Stage)
-
-names(bp_daily_clean)
-
-# Retain identifiers and morning, evening, and daily mean measurements
-bp_daily_clean <- bp_daily_clean |>
-  select(ID, Group,StudyDay,Day,
-    systolic_AM_mean, diastolic_AM_mean, mean_bp_AM_mean, heart_rate_AM_mean,
-    systolic_PM_mean, diastolic_PM_mean, mean_bp_PM_mean, heart_rate_PM_mean,
-    systolic_day_mean, diastolic_day_mean, mean_bp_day_mean, heart_rate_day_mean
+  arrange(ID, Day) |>
+  select(
+    ID, StudyDay, Day, Group,
+    ends_with("_AM"),
+    ends_with("_PM"),
+    ends_with("_daily")
   )
 
-bp_daily_clean$Day
-#Save
-write_csv(bp_daily_clean,file.path(bp_output_dir, "daily_blood_pressure_clean.csv")
-)
+# Check merged data ----
+str(bp_daily_clean)
+dim(bp_daily_clean)
+colSums(is.na(bp_daily_clean))
 
+# Save ----
+write_csv(bp_daily_clean,file.path(bp_output_dir, "daily_blood_pressure_clean.csv"))
 saveRDS(bp_daily_clean,file.path(bp_output_dir, "daily_blood_pressure_clean.RDS"))
-
