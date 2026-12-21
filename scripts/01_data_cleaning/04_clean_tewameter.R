@@ -10,8 +10,15 @@
 # 5. Calculate each eligible measurement's deviation from the daily median.
 # 6. For days with at least three eligible measurements, exclude deviations
 #    >20% from the original daily median in a single pass.
-# 7. Recalculate daily medians, retaining days with only one or two measurements.
-# 8. Standardize visit labels and save QC records and final daily results.
+# 7. Calculate daily means and medians using retained measurements.
+# 8. Calculate daily ambient and skin temperature and relative humidity.
+# 9. Standardize study-day labels.
+# 10. Flag daily mean TEWL values differing by more than 50% from
+#     both adjacent valid measurements or exceeding 20 g/m²/h.
+# 11. Retain flagged values for manual review.
+# 12. Save measurement-level QC and daily TEWL results.
+# The daily median is used as a robust reference for identifying outliers among repeated measurements.
+# The arithmetic mean of retained measurements is used as the final daily TEWL value for subsequent analyses.
 
 # Libraries
 library(tidyverse)
@@ -41,15 +48,17 @@ result_index <- 1
 
 for (file in tewameter_files) {
   raw_data <- read_excel(file, sheet = "Raw Data")
-  
   ambient_data <- read_excel(file, sheet = "Measurements") |>
   transmute(
     measurement_number = as.integer(`Order of Measurement`),
     ambient_temperature_c =
       as.numeric(`Ambient Temperature Measurement [C°]`),
     ambient_relative_humidity_pct =
-      as.numeric(`Ambient Relative Humidity Measurement [%]`)
-  )
+      as.numeric(`Ambient Relative Humidity Measurement [%]`),
+    skin_temperature_c =
+        as.numeric(`Temperature Skin Last [C°]`),
+    skin_relative_humidity_pct =
+        as.numeric(`RH Skin Robust [%]`))
 
   measurement_starts <- which(
     str_detect(names(raw_data), "^Measurement_")
@@ -61,6 +70,7 @@ for (file in tewameter_files) {
   )
 
   for (i in seq_along(measurement_starts)) {
+    print(i)
     start <- measurement_starts[i]
     end <- measurement_ends[i]
 
@@ -106,11 +116,12 @@ tewameter_qc <- tewameter_qc |>
     qc_status = case_when(
       n_valid == 0 ~ "no_valid_data",
       n_valid < 13 ~ "insufficient_valid_records",
-      !is.finite(cv_pct) ~ "cv_unavailable",
+      tewl_mean <= 0 ~ "non_positive_tewl",
       cv_pct > 7.5 ~ "excluded_cv_over7.5",# The 7.5% threshold was selected after inspecting the CV histogram in script 02_05
-      TRUE ~ "pending_review"
+      TRUE ~ "eligible"
     )
   )
+summary(tewameter_qc$cv_pct)
 
 # Count measurements in each category
 tewameter_qc |>
@@ -139,6 +150,7 @@ tewameter_qc <- tewameter_qc |>
     by = c("Subject", "measurement_date"),
     relationship = "many-to-one"
   )
+head(tewameter_qc)
 
 # Check unmatched measurements
 tewameter_qc |>
@@ -150,17 +162,17 @@ str(tewameter_qc)
 # Identify measurements eligible for daily aggregation
 tewameter_qc <- tewameter_qc |>
   mutate(
-    retained = qc_status == "pending_review" &
+    retained = qc_status == "eligible" &
       is.finite(cv_pct) &
       is.finite(tewl_mean)
   )
+
 # Calculate daily reference values from eligible measurements
 tewl_daily_summary <- tewameter_qc |>
   group_by(Subject, measurement_date) |>
   summarise(
     n_total = n(),
     n_retained = sum(retained),
-    daily_mean = if (n_retained > 0) {mean(tewl_mean[retained])} else NA_real_,
     daily_median = if (n_retained > 0) {median(tewl_mean[retained])} else NA_real_,
     .groups = "drop"
   )
@@ -174,7 +186,7 @@ tewameter_qc <- tewameter_qc |>
   ) |>
   mutate(
     absolute_relative_deviation = if_else(
-      retained & is.finite(daily_median) & daily_median != 0,
+      retained & is.finite(daily_median),
       abs(tewl_mean - daily_median) / abs(daily_median),
       NA_real_
     ),
@@ -184,6 +196,7 @@ tewameter_qc <- tewameter_qc |>
       "available_for_review"
     )
   )
+ggpubr::gghistogram(tewameter_qc$daily_median)
 
 tewameter_qc |>
   select(Subject, measurement_date, measurement_id,retained, tewl_mean, daily_median,absolute_relative_deviation, n_retained,) |>
@@ -193,7 +206,7 @@ tewameter_qc |>
 tewameter_qc <- tewameter_qc |>
   mutate(
     excluded_between_repeats =
-      retained &n_retained >= 3 & is.finite(absolute_relative_deviation) &
+      retained & n_retained >= 3 & is.finite(absolute_relative_deviation) &
       absolute_relative_deviation > 0.20,
     qc_status = if_else(
       excluded_between_repeats,"excluded_deviation_over20",qc_status
@@ -211,14 +224,23 @@ tewl_daily_final <- tewameter_qc |>
     daily_median = if (n_retained > 0) {
       median(tewl_mean[retained_final])
     } else NA_real_,
+    daily_mean = if (n_retained > 0) {
+      mean(tewl_mean[retained_final])
+    } else NA_real_,
+    daily_diff_meanmedian = daily_median - daily_mean,
     ambient_temperature_c =mean(ambient_temperature_c[retained_final], na.rm = TRUE),
     ambient_relative_humidity_pct =mean(ambient_relative_humidity_pct[retained_final], na.rm = TRUE),
+    skin_temperature_c =mean(skin_temperature_c[retained_final], na.rm = TRUE),
+    skin_relative_humidity_pct =mean(skin_relative_humidity_pct[retained_final], na.rm = TRUE),
     .groups = "drop"
   )
+ggpubr::gghistogram(tewl_daily_final$daily_diff_meanmedian)
 
 # Check excluded and remaining measurement counts
 sum(tewameter_qc$excluded_between_repeats)
+ggpubr::gghistogram(tewl_daily_final$n_excluded)
 table(tewl_daily_final$n_retained, useNA = "ifany")
+ggpubr::gghistogram(tewl_daily_final$n_retained)
 
 # Count daily median values available for each subject
 tewl_daily_final |>
@@ -253,31 +275,27 @@ tewl_daily_matched <- tewl_daily_final |>
       distinct(),
     by = c("ID", "StudyDay"),
     relationship = "many-to-one"
-  )
-tewl_daily_matched |>
-  filter(is.na(Day)) |>
-  select(ID, StudyDay, Day)
-
-# Select final daily TEWL results
-tewl_clean <- tewl_daily_matched |>
-  select(ID, Group, StudyDay, Day, daily_median,ambient_temperature_c,ambient_relative_humidity_pct)
+  ) |> 
+  select(ID, Group, StudyDay, Day, daily_median,daily_mean,ambient_temperature_c,ambient_relative_humidity_pct,skin_temperature_c,skin_relative_humidity_pct)
+  
+any(is.na(tewl_daily_matched$StudyDay)) # FALSE
 
 # Flag dates differing by more than 50% from both adjacent valid measurements
-tewl_neighbor_review <- tewl_clean |>
-  filter(is.finite(daily_median)) |>
+tewl_neighbor_review <- tewl_daily_matched |>
+  filter(is.finite(daily_mean)) |>
   arrange(ID, Day) |>
   group_by(ID) |>
   mutate(
-    previous_value = lag(daily_median),
-    next_value = lead(daily_median),
+    previous_value = lag(daily_mean),
+    next_value = lead(daily_mean),
     previous_change = if_else(
       previous_value > 0,
-      abs(daily_median - previous_value) / previous_value,
+      abs(daily_mean - previous_value) / previous_value,
       NA_real_
     ),
     next_change = if_else(
       next_value > 0,
-      abs(daily_median - next_value) / next_value,
+      abs(daily_mean - next_value) / next_value,
       NA_real_
     ),
     review_over50 = coalesce(
@@ -291,12 +309,12 @@ tewl_neighbor_review <- tewl_clean |>
 tewl_neighbor_review |>
   filter(review_over50) |>
   select(
-    ID, StudyDay, Day,previous_value, daily_median, next_value,previous_change, next_change
+    ID, StudyDay, Day,previous_value, daily_mean, next_value,previous_change, next_change
   ) |>
-  print(n = Inf) #4
+  print(n = Inf)
 
-# Exclude daily values flagged by both adjacent measurements
-tewl_clean <- tewl_clean |>
+# Flag daily TEWL values for manual review ----
+tewl_clean <- tewl_daily_matched |>
   left_join(
     tewl_neighbor_review |>
       select(ID, Day, review_over50),
@@ -304,13 +322,8 @@ tewl_clean <- tewl_clean |>
     relationship = "one-to-one"
   ) |>
   mutate(
-    daily_median = if_else(
-      coalesce(review_over50, FALSE),
-      NA_real_,
-      daily_median
-    )
-  )
-sum(tewl_clean$review_over50, na.rm = TRUE)
+    review_over20 = daily_mean> 20)
+
 
 # Save
 saveRDS(tewameter_qc, file.path(tewameter_output_dir, "tewameter_qc.RDS"))

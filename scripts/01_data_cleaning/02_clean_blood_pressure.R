@@ -1,5 +1,6 @@
 # Daily blood pressure data cleaning
-# 
+# This script processes daily blood pressure and heart rate measurements from C1 and C2.
+# Calculate the mean of up to three available readings per  morning (AM) and evening (PM) sessions.
 # X. Peng
 
 # Libraries ----
