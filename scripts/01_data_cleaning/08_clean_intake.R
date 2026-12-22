@@ -2,137 +2,76 @@
 # X. Peng
 #
 # This script processes daily nutrition intake and liquid balance data
-#
 # Workflow:
 # 1. Read and combine C1 and C2 nutrition data.
-# 2. Create standard ID, StudyDay, and Group variables.
-# 3. Convert nutrition variables to numeric values.
+# 2. Standardize variable names and data types.
+# 3. Match nutrition records with the study lookup table.
 # 4. Standardize and combine C1 and C2 liquid balance data.
-# 5. Save clean nutrition and liquid balance datasets.
-#
+# 5. Calculate liquid balance as liquid intake minus urine output.
+# 6. Match liquid balance records with the study lookup table.
+
 # Outputs:
 # - nutrition_clean: daily energy, macronutrient, vitamin, and mineral intake.
 # - liquid_balance_clean: daily liquid intake, urine output, and liquid balance.
-#
+
 # Data note:
-# Review the comments column before analysis
-
-
+# Review the comments column before analysis（2 records on BDC-9, HDT31 and HDT57 ad libitum lunch ）
+# HDT30: Very-low-calorie diet (VLCD).
 
 # Libraries
 library(tidyverse)
 library(readxl)
 
-#output
+#Output
 intake_output_dir <- "data/processed_data/08_intake"
-dir.create(
-  intake_output_dir,
-  recursive = TRUE,
-  showWarnings = FALSE
-)
+dir.create(intake_output_dir,recursive = TRUE,showWarnings = FALSE)
 
-#open data
-
+# Open data ----
 intake_input_dir <- "data/Original_data/01 - GENERAL DATA/04 - NUTRITION INTAKE & LIQUID BALANCE"
-nutrition_raw <- bind_rows(
-  read_excel(
-    file.path(intake_input_dir, "BRACE_GEN_NUTRITION_ALL.xlsx"),
-    sheet = "NUTRITION_BRACEC1",
-    col_types = "text"
+nutrition_raw <- c("NUTRITION_BRACEC1", "NUTRITION_BRACEC2") |>
+  map(~ read_excel( file.path(intake_input_dir, "BRACE_GEN_NUTRITION_ALL.xlsx"), sheet = .x, col_types = "text")) |>
+  list_rbind()
+liquid_balance_C1 <- read_excel(file.path(intake_input_dir, "BRACE_GEN_LIQUID-BALANCE_ALLC1.xlsx"))
+liquid_balance_C2 <- read_excel(file.path(intake_input_dir, "BRACE_GEN_LIQUID-BALANCE_ALLC2.xlsx"))
+lookup_clean <- readRDS("data/processed_data/lookup/lookup_table.RDS")
+
+str(nutrition_raw)
+# cleaned intake data. ----
+nutrition_main <- nutrition_raw |>
+  select(
+    Subject = Subjects,
+    Date,
+    comments = Comments,
+    adaptation = `Adaptation / Volunteer`,
+    `Prescribed Energy (Kcal)`:`Zn (mg)`
   ) |>
-    mutate(cohort = "C1"),
-
-  read_excel(
-    file.path(intake_input_dir, "BRACE_GEN_NUTRITION_ALL.xlsx"),
-    sheet = "NUTRITION_BRACEC2",
-    col_types = "text"
-  ) |>
-    mutate(cohort = "C2")
-)
-
-liquid_balance_C1 <- read_excel(
-  file.path(
-    intake_input_dir,
-    "BRACE_GEN_LIQUID-BALANCE_ALLC1.xlsx"
-  )
-)
-
-liquid_balance_C2 <- read_excel(
-  file.path(
-    intake_input_dir,
-    "BRACE_GEN_LIQUID-BALANCE_ALLC2.xlsx"
-  )
-)
-
-lookup_clean <- readRDS(
-  "data/processed_data/lookup/lookup_table.RDS"
-)
-
-# function
-normalize_stage_key <- function(stage) {
-  stage |>
-    str_replace_all("[-+]", "") |>
-    str_replace_all("\\s+", "") |>
-    str_to_upper()
-}
-
-make_study_day <- function(stage_key) {
-  case_when(
-    str_detect(stage_key, "BDC") ~ str_replace(stage_key, "BDC", "Baseline_min"),
-    str_detect(stage_key, "HDT") ~ str_replace(stage_key, "HDT", "Intervention_"),
-    str_detect(stage_key, "R") ~ str_replace(stage_key, "R", "Recovery_")
-  )
-}
-
-
-
-
-## cleaned intake data.
-nutrition_clean <- nutrition_raw |> 
-  transmute(
-  cohort,
-  ID=as.factor(str_c("BRACE_", str_extract(Subjects, "^[A-Z]"))),
-  StudyDay = make_study_day(
-  normalize_stage_key(`Study day`)
-),
-  `Prescribed Energy (Kcal)` = parse_number(
-      `Prescribed Energy (Kcal)`
-    ),
+  mutate(
+    Subject = str_extract(Subject, "^[A-Z]"),
+    Date = as.Date(as.numeric(Date), origin = "1899-12-30"),
     across(
-      `ENER (Kcal)`:`Zn (mg)`,
-      \(x) parse_number(x, na = c("", "NA", "ND"))# "ND" values are treated as missing values.
+      `Prescribed Energy (Kcal)`:`Zn (mg)`,
+      ~ parse_number(.x, na = c("", "NA", "ND"))
     )
   ) |>
-  left_join(
-    lookup_clean |>
-      distinct(ID, StudyDay, Group),
-    by = c("ID", "StudyDay")
-  )  |>
   rename(
     prescribed_energy_kcal = `Prescribed Energy (Kcal)`,
     energy_kcal = `ENER (Kcal)`,
-
     protein_g = `PRO (g)`,
     protein_pct_energy = `PRO (%AET)`,
     protein_g_kg_bw = `PRO (g/kgBW)`,
-
     carbohydrate_g = `GLU (g)`,
     carbohydrate_pct_energy = `GLU (%AET)`,
-
     fat_g = `LIP (g)`,
     fat_pct_energy = `LIP (%AET)`,
-
     saturated_fat_g = `AGsat (g)`,
     monounsaturated_fat_g = `AGmi (g)`,
     polyunsaturated_fat_g = `AGpi (g)`,
-
     water_g = `Eau (g)`,
     sodium_mg = `Na (mg)`,
     chloride_mg = `Cld (mg)`,
     potassium_mg = `K (mg)`,
     calcium_mg = `Ca (mg)`,
     fiber_g = `FIB (g)`,
-
     biotin_ug = `Biot (µg)`,
     pantothenic_acid_mg = `aPant (mg)`,
     folate_ug = `Fol (µg)`,
@@ -146,7 +85,6 @@ nutrition_clean <- nutrition_raw |>
     vitamin_a_ug_re = `A-er (µg_RE)`,
     vitamin_k_ug = `Vit_K (µg)`,
     vitamin_c_mg = `C (mg)`,
-
     magnesium_mg = `Mg (mg)`,
     phosphorus_mg = `P (mg)`,
     iron_mg = `Fe (mg)`,
@@ -156,78 +94,61 @@ nutrition_clean <- nutrition_raw |>
     zinc_mg = `Zn (mg)`
   )
   
-str(nutrition_clean)
-
-#nutrition_clean |>count(cohort, ID, StudyDay) |>filter(n > 1)
-#Special dietary intervention days: BDC-9, HDT30, HDT31, and HDT57 (VLCD or ad libitum food intake).
-
-
-# clean liquid balance data.
-
-str(liquid_balance_C1)
-str(liquid_balance_C2)
-
-
-liquid_balance_C1_clean <- liquid_balance_C1 |>
-  transmute(
-    cohort = "C1",
-    ID = as.factor(str_c("BRACE_", Subjects)),
-    StudyDay = make_study_day(
-      normalize_stage_key(`Study day`)
-    ),
-    total_liquid_intake_g = `Total Liquid Intake (g)`,
-    urine_output_g = `Diuresis (g)`,
-    liquid_balance_g = `Liquid Balance (g)`,
-    comments = `Comments - Commentaires`
-  )
-
-liquid_balance_C2_clean <- liquid_balance_C2 |>
-  transmute(
-    cohort = "C2",
-    ID = as.factor(str_c("BRACE_", `Volunteer ID`)),
-    StudyDay = make_study_day(
-      normalize_stage_key(`Study day - Jour d'étude`)
-    ),
-    total_liquid_intake_g = `Liquid Intake - Liquide ingéré`,
-    urine_output_g = `Urine Output - Diurèse (24h)`,
-    liquid_balance_g = `Liquid Balance - Balance hydrique`,
-    comments = `Comments - Commentaires`
-  )
-
-liquid_balance_clean <- bind_rows(
-  liquid_balance_C1_clean,
-  liquid_balance_C2_clean
-) |>
+# Match with lookup table
+nutrition_clean <- nutrition_main |>
   left_join(
-    lookup_clean |>
-      distinct(ID, StudyDay, Group,Day),
-    by = c("ID", "StudyDay")
-  )
+    lookup_clean,
+    by = c("Subject", "Date"),
+    relationship = "many-to-one"
+  ) |>
+  select(
+    ID, StudyDay, Day, Group,
+    prescribed_energy_kcal:zinc_mg,
+    comments, adaptation
+  ) |>
+  arrange(ID, Day)
 
-names(liquid_balance_clean)
-str(liquid_balance_clean)
-# Select final daily TEWL results
-liquid_balance_clean <- liquid_balance_clean|>
-  select(ID, Group, StudyDay, Day,total_liquid_intake_g,urine_output_g,liquid_balance_g)
+# Check 
+nutrition_clean |>filter(is.na(ID))
+nutrition_clean |> count(ID, StudyDay) |> filter(n > 1)
+colSums(is.na(nutrition_clean))
 
+# clean liquid balance data  ----
+str(liquid_balance_C1)
+liquid_balance_main <- bind_rows(
+  liquid_balance_C1 |>
+    select(
+      Subject = Subjects,
+      Date,
+      total_liquid_intake_g = `Total Liquid Intake (g)`,
+      urine_output_g = `Diuresis (g)`,
+      comments = `Comments - Commentaires`
+    ),
+  liquid_balance_C2 |>
+    select(
+      Subject = `Volunteer ID`,
+      Date,
+      total_liquid_intake_g = `Liquid Intake - Liquide ingéré`,
+      urine_output_g = `Urine Output - Diurèse (24h)`,
+      comments = `Comments - Commentaires`
+    )
+) |>
+  mutate(Date = as.Date(Date),
+    liquid_balance_g = total_liquid_intake_g - urine_output_g)
+
+# Match with lookup table
+liquid_balance_clean <- liquid_balance_main |>
+  left_join(
+    lookup_clean,
+    by = c("Subject", "Date"),
+    relationship = "one-to-one"
+  ) |>
+  select(ID, StudyDay, Day, Group,total_liquid_intake_g,urine_output_g,liquid_balance_g,comments ) |>
+  arrange(ID, Day)
 
 # Save cleaned nutrition and liquid balance datasets as CSV and RDS files.
-write_csv(
-  nutrition_clean,
-  file.path(intake_output_dir, "nutrition_clean.csv")
-)
+write_csv(nutrition_clean,file.path(intake_output_dir, "nutrition_clean.csv"))
+saveRDS(nutrition_clean,file.path(intake_output_dir, "nutrition_clean.RDS"))
 
-saveRDS(
-  nutrition_clean,
-  file.path(intake_output_dir, "nutrition_clean.RDS")
-)
-
-write_csv(
-  liquid_balance_clean,
-  file.path(intake_output_dir, "liquid_balance_clean.csv")
-)
-
-saveRDS(
-  liquid_balance_clean,
-  file.path(intake_output_dir, "liquid_balance_clean.RDS")
-)
+write_csv(liquid_balance_clean, file.path(intake_output_dir, "liquid_balance_clean.csv"))
+saveRDS(liquid_balance_clean,file.path(intake_output_dir, "liquid_balance_clean.RDS"))

@@ -3,19 +3,16 @@
 # X. Peng
 #
 # This script processes daily urine collection data.
+# from C1 and C2 using re-measured urine results.
 #
-# The source Excel sheet contains several tables placed side by side.
-# Only the first table, containing the re-measured raw urine results,is used for the clean dataset.
-#
-# Manual corrections and 24-hour calculations:
-# - Correct D's visit on 13 April 2023 to BDC7.
-# - U HDT46 and HDT49 have no evening urine collection; retain the
-#   available period data but exclude these days from 24-hour calculations.
-# - Calculate 24-hour urine volume as the sum of mo, dt, and ev volumes,
-#   and calculate 24-hour concentrations using volume-weighted means.
-
-
-
+# Workflow:
+# 1. Read the first table from the original Excel file.
+# 2. Standardize variable names and data types.
+# 3. Correct two records for subject O from HDT42 to HDT43.
+# 4. Match urine records with the study lookup table.
+# 5. Check missing urine volumes and collection periods.
+# 6. Calculate 24-hour urine volume and volume-weighted concentrations from complete fractionated collections.
+# 7. Combine original and calculated 24-hour urine records.
 
 # Libraries
 library(tidyverse)
@@ -23,142 +20,120 @@ library(readxl)
 
 # Output directories
 urine_output_dir <- "data/processed_data/05_urine"
+dir.create(urine_output_dir,recursive = TRUE,showWarnings = FALSE)
 
-dir.create(
-  urine_output_dir,
-  recursive = TRUE,
-  showWarnings = FALSE
-)
 # open data 
-urine_raw <- read_excel("data/Original_data/01 - GENERAL DATA/06 - URINE/Urine_Remeasured.xlsx")
+urine_raw <- read_excel("data/Original_data/01 - GENERAL DATA/06 - URINE/Urine_Remeasured.xlsx",skip = 1,col_types = "text") |>select(1:20)
 lookup_clean <- readRDS("data/processed_data/lookup/lookup_table.RDS")
 # clean urine data
 str(urine_raw)
-urine_main <- urine_raw[-1, 1:20]
-names(urine_main) <- as.character(
-  urine_raw[1, 1:20]
-)
 
-#O  HDT42 2times mor eve
-names(urine_main) <- as.character(
-  urine_raw[1, 1:20]
-)
-
-# Remove two confirmed duplicate records for O HDT42
-urine_main <- urine_main |>
-  filter(
-    !(
-      Subject == "O" & Day == "HDT42" & Date == "45378" &
-        (
-          (Period == "mo" & Volume == "196") |
-          (Period == "dt" & Volume == "882")
-        )
-    )
-  )
-
-## U HDT46 HDT49 No evening urine
-## U   HDT46 HDT49  No evening urine     
-urine_main |>
-  filter(
-    !is.na(Volume),
-    is.na(suppressWarnings(as.numeric(Volume)))
+# Clean urine data ----
+urine_main <- urine_raw |>
+  filter(!is.na(Subject), !is.na(Period)) |>select(
+    Subject,Day = Day2,period = Period,comments = Comment...10,
+    urine_volume = Volume,
+    `Urea (mg/dl)`:`Chloride (mmol/L)`
   ) |>
-  select(Subject, Day, Date, Period, Volume, Comment)
-urine_clean <- urine_main |>
-  filter(!is.na(Subject), !is.na(Period)) |>
-  # Correct D's visit label on 13 April 2023
+  rename_with( ~ .x |>
+      str_to_lower() |>
+      str_replace("^creatinin ", "creatinine ") |>
+      str_replace_all("[^a-z0-9]+", "_") |>
+      str_remove("_$"),
+    `Urea (mg/dl)`:`Chloride (mmol/L)`
+  ) |>mutate(
+    Day = as.numeric(Day),
+    urine_volume = as.numeric(na_if(urine_volume, "na")),
+    across(urea_mg_dl:chloride_mmol_l, as.numeric) )
+
+# Correct collection date for subject O ----
+# Two records labelled HDT42 belong to HDT43.
+urine_main <- urine_main |>
   mutate(
     Day = if_else(
-      Subject == "D" &
-        as.Date(as.numeric(Date), origin = "1899-12-30") == as.Date("2023-04-13"),
-      "BDC7",
-      Day
-    ),
-    stage_key = Day |>
-      str_replace_all("[-+]", "") |>
-      str_replace_all("\\s+", "") |>
-      str_to_upper()
-  ) |>
-  transmute(
-    ID = as.factor(str_c("BRACE_", Subject)),
-    StudyDay = case_when(
-      str_detect(stage_key, "BDC") ~ str_replace(stage_key, "BDC", "Baseline_min"),
-      str_detect(stage_key, "HDT") ~ str_replace(stage_key, "HDT", "Intervention_"),
-      str_detect(stage_key, "R") ~ str_replace(stage_key, "R", "Recovery_")
-    ),
-    Date = as.Date(
-      as.numeric(Date),
-      origin = "1899-12-30"
-    ),
-    period = Period,
-    urine_volume = as.numeric(na_if(Volume, "na")),
-    comments = Comment,
+        Subject == "O" & Day == 56 &((period == "mo" & urine_volume == 196) | (period == "dt" & urine_volume == 882)),
+      57,
+      Day,
+      missing = Day))
 
-    urea_mg_dl = as.numeric(`Urea (mg/dl)`),
-    urea_mmol_l = as.numeric(`Urea (mmol/L)`),
+# Match with lookup table ----
+urine_merged <- urine_main |>
+  left_join(lookup_clean,
+    by = c("Subject", "Day"),
+    relationship = "many-to-one")
+str(urine_merged)
+dim(urine_merged)
 
-    creatinine_mg_dl = as.numeric(`Creatinine (mg/dl)`),
-    creatinine_mmol_l = as.numeric(`Creatinin (mmol/L)`),
+# Check unmatched records ----
+urine_merged |>
+  filter(is.na(ID)) |>
+  select(Subject, Day, period)
 
-    total_protein_mg_l = as.numeric(`Total protein (mg/L)`),
+# Check fractionated urine collections ----
+urine_periods <- urine_merged |>
+  filter(period %in% c("mo", "dt", "ev")) |>
+  group_by(ID, StudyDay, Day, Group)
 
-    glucose_mg_dl = as.numeric(`Glucose (mg/dl)`),
-    glucose_mmol_l = as.numeric(`Glucose (mmol/L)`),
-
-    sodium_mmol_l = as.numeric(`Sodium (mmol/L)`),
-    potassium_mmol_l = as.numeric(`Potassium (mmol/L)`),
-    chloride_mmol_l = as.numeric(`Chloride (mmol/L)`)
-  ) |>
-  left_join(
-    lookup_clean |>
-      distinct(ID, StudyDay, Group),
-    by = c("ID", "StudyDay")
+urine_qc <- urine_periods |>
+  summarise(
+    n_records = n(),
+    n_periods = n_distinct(period),
+    n_missing_volume = sum(is.na(urine_volume)),
+    complete = n_records == 3 &
+      n_periods == 3 &
+      all(is.finite(urine_volume) & urine_volume > 0),
+    .groups = "drop"
   )
+# Check incomplete urine collections
+urine_qc |>filter(!complete)
+table(urine_qc$complete)
+urine_merged |>
+  filter(is.na(urine_volume)) |>
+  select(ID, StudyDay, Day, period, urine_volume, comments) |>
+  print(n = Inf)
 
-# Exclude U HDT46 and HDT49 from 24-hour calculations
-urine_24h <- urine_clean |>
-  filter(
-    period %in% c("mo", "dt", "ev"),
-    !(ID == "BRACE_U" &
-        StudyDay %in% c("Intervention_46", "Intervention_49"))
+# Calculate 24-hour urine results ----
+# Sum urine volumes across the three collection periods.
+# Calculate volume-weighted concentrations for each analyte.
+urine_24h <- urine_periods |>
+  semi_join(
+    urine_qc |>
+      filter(complete),
+    by = c("ID", "Day")
   ) |>
-  group_by(ID, StudyDay, Date, Group) |>
   summarise(
     across(
       urea_mg_dl:chloride_mmol_l,
-      ~ sum(.x * urine_volume) / sum(urine_volume)
+      ~ weighted.mean(.x, urine_volume)
     ),
     urine_volume = sum(urine_volume),
     period = "24h",
-    comments = "Calculated from mo, dt, and ev.",
+    comments = "Calculated from mo, dt and ev.",
     .groups = "drop"
   )
 
-# Replace existing 24-hour records for recalculated days
-recalculated_days <- urine_clean |>
-  filter(period %in% c("mo", "dt", "ev")) |>
-  distinct(ID, StudyDay)
+str(urine_24h)
+dim(urine_24h)
+colSums(is.na(urine_24h))
 
+# Check overlap with original 24-hour records ----
+urine_merged |>
+  filter(period == "24h") |>
+  semi_join( urine_24h, by = c("ID", "StudyDay") )
+
+# Combine original and calculated urine records ----
 urine_clean <- bind_rows(
-  urine_clean |>
-    filter(period != "24h"),
-  urine_clean |>
-    filter(period == "24h") |>
-    anti_join(recalculated_days, by = c("ID", "StudyDay")),
+  urine_merged,
   urine_24h
-)
+) |>select(
+    ID, StudyDay, Day, Group,period, urine_volume,comments,urea_mg_dl:chloride_mmol_l
+  ) |> arrange(ID, Day)
 
-# Check record counts by collection period
-urine_clean |>
-  count(period)
+
+# Check final dataset ----
+urine_clean |>count(ID, StudyDay, period) |>filter(n > 1)
+
 # Save 
-write_csv(
-  urine_clean,
-  file.path(urine_output_dir, "urine_clean.csv")
-)
-
-saveRDS(
-  urine_clean,
-  file.path(urine_output_dir, "urine_clean.RDS")
-)
+write_csv(urine_clean,file.path(urine_output_dir, "urine_clean.csv"))
+saveRDS(urine_clean,  file.path(urine_output_dir, "urine_clean.RDS"))
 
