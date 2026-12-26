@@ -213,6 +213,7 @@ tewameter_qc <- tewameter_qc |>
     ),
     retained_final = retained & !excluded_between_repeats
   )
+
 # Recalculate daily medians after between-repeat exclusions
 tewl_daily_final <- tewameter_qc |>
   group_by(Subject, measurement_date,ID, Group, Stage, stage_key, StudyDay, Day) |>
@@ -324,7 +325,17 @@ tewl_clean <- tewl_daily_matched |>
   mutate(
     review_over20 = daily_mean> 20)
 
-
+# Exclude L at BDC-6 due to cream application  Source: C1 protocol deviations, row 71
+  mutate(
+    daily_mean = if_else(
+      ID == "BRACE_L" & StudyDay == "Baseline_min6",
+      NA_real_, daily_mean
+    ),
+    daily_median = if_else(
+      ID == "BRACE_L" & StudyDay == "Baseline_min6",
+      NA_real_, daily_median
+    )
+  )
 # Save
 saveRDS(tewameter_qc, file.path(tewameter_output_dir, "tewameter_qc.RDS"))
 write_csv(tewameter_qc, file.path(tewameter_output_dir, "tewameter_qc.csv"))
