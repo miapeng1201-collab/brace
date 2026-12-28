@@ -15,8 +15,12 @@
 # - liquid_balance_clean: daily liquid intake, urine output, and liquid balance.
 
 # Data note:
-# Review the comments column before analysis（2 records on BDC-9, HDT31 and HDT57 ad libitum lunch ）
+# Review the comments column before analysis（2 records on BDC-9, HDT31 and HDT57 ad libitum lunch）
 # HDT30: Very-low-calorie diet (VLCD).
+# Exclude incomplete liquid intake records(BDC-9: Missing liquid intake from ad libitum lunch
+# BDC-7: Missing water intake during OGTT)
+# Incomplete  urine collections Q, BDC-14;C, HDT18;O, BDC-14
+
 
 # Libraries
 library(tidyverse)
@@ -145,6 +149,60 @@ liquid_balance_clean <- liquid_balance_main |>
   ) |>
   select(ID, StudyDay, Day, Group,total_liquid_intake_g,urine_output_g,liquid_balance_g,comments ) |>
   arrange(ID, Day)
+
+# Exclude incomplete liquid intake records ----
+ad_libitum_days <- c(6, 45, 71)
+ogtt_days <- c(8, 21, 67, 84)
+vlcd_day <- 44
+incomplete_intake_days <- c(ad_libitum_days,ogtt_days,vlcd_day)
+
+liquid_balance_clean <- liquid_balance_clean |>
+  mutate(
+    total_liquid_intake_g = if_else(
+      Day %in% incomplete_intake_days,
+      NA_real_,
+      total_liquid_intake_g
+    ),
+    liquid_balance_g = total_liquid_intake_g - urine_output_g
+  )
+
+# Check excluded liquid intake records
+liquid_balance_clean |>
+  filter(Day %in% incomplete_intake_days) |>
+  group_by(Day, StudyDay) |>
+  summarise(
+    n = n(),
+    intake_na = sum(is.na(total_liquid_intake_g)),
+    balance_na = sum(is.na(liquid_balance_g)),
+    urine_valid = sum(is.finite(urine_output_g)),
+    .groups = "drop"
+  )
+
+# Individual deviations ----
+liquid_balance_clean <- liquid_balance_clean |>
+  mutate(
+    urine_loss = (ID == "BRACE_Q" & Day == 1) | (ID == "BRACE_C" & Day == 32) | (ID == "BRACE_O" & Day == 1),
+    urine_output_g = if_else(
+      urine_loss,
+      NA_real_,
+      urine_output_g
+    ),
+    liquid_balance_g = total_liquid_intake_g - urine_output_g
+  )
+
+# Flag vomiting and illness-related leftovers recorded in the liquid balance
+# comments and nutrition adaptation notes. Keep the measurements for analysis.
+liquid_balance_clean <- liquid_balance_clean |>
+  mutate(
+    illness_event = case_when(
+      ID == "BRACE_C" & Day == 27 ~ "sickness",          # HDT13
+      ID == "BRACE_M" & Day == 104 ~ "vomiting",         # R+29
+      ID == "BRACE_U" & Day == 62 ~ "vomiting",          # HDT48
+      ID == "BRACE_U" & Day %in% c(63, 64) ~ "sickness", # HDT49-50
+      ID == "BRACE_Y" & Day == 21 ~ "sickness",          # HDT7
+      TRUE ~ NA_character_
+    )
+  )
 
 # Save cleaned nutrition and liquid balance datasets as CSV and RDS files.
 write_csv(nutrition_clean,file.path(intake_output_dir, "nutrition_clean.csv"))
