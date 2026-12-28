@@ -191,6 +191,7 @@ liquid_balance_clean <- liquid_balance_clean |>
   )
 
 # Flag vomiting and illness-related leftovers recorded in the liquid balance
+
 # comments and nutrition adaptation notes. Keep the measurements for analysis.
 liquid_balance_clean <- liquid_balance_clean |>
   mutate(
@@ -203,6 +204,26 @@ liquid_balance_clean <- liquid_balance_clean |>
       TRUE ~ NA_character_
     )
   )
+
+# Define special diet days ----
+ad_libitum_days <- c(6, 45, 71)
+ogtt_days <- c(8, 21, 67, 84)
+metaflex_days <- c(14, 24, 74)
+vlcd_day <- 44
+
+# Identify special diet events
+diet_event <- function(day) {
+  case_when(
+    day %in% ad_libitum_days ~ "ad_libitum",
+    day %in% ogtt_days ~ "OGTT",
+    day %in% metaflex_days ~ "METAFLEX",
+    day == vlcd_day ~ "VLCD",
+    TRUE ~ NA_character_
+  )
+}
+
+nutrition_clean <- nutrition_clean |> mutate(special_diet = diet_event(Day))
+liquid_balance_clean <- liquid_balance_clean |> mutate(special_diet = diet_event(Day))
 
 # Save cleaned nutrition and liquid balance datasets as CSV and RDS files.
 write_csv(nutrition_clean,file.path(intake_output_dir, "nutrition_clean.csv"))
