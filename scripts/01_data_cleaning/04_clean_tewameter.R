@@ -5,6 +5,7 @@
 # Workflow:
 # 1. Find raw C1 and C2 files, excluding test and Overview files.
 # 2. Calculate measurement-level statistics within 35–55 s.
+#（ For U at BDC-6, instrument-reported TEWL values were used because raw time-series data were unavailable. ）
 # 3. Exclude measurements with fewer than 13 valid records or CV >7.5%.
 # 4. Match lookup information using subject and measurement date.
 # 5. Calculate each eligible measurement's deviation from the daily median.
@@ -38,7 +39,7 @@ tewameter_files <- list.files(
     "data/Original_data/04 - TEWAMETER/C1/Tewameter/A/2023_04_09_17_06_58_[02].xlsx",
     "data/Original_data/04 - TEWAMETER/C1/Tewameter/B/2023_04_09_19_10_23_[02].xlsx"
   ))
-
+u_file <- "data/Original_data/04 - TEWAMETER/C2/Tewameter/U/1/Overview_2024_07_16_13_26_22.xlsx"
 lookup_clean <- readRDS("data/processed_data/lookup/lookup_table.RDS")
 
 # Extract mean TEWL values within 35–55 s
@@ -128,17 +129,38 @@ tewameter_qc |>
   count(qc_status) |>
   mutate(percentage = round(n / sum(n) * 100, 2))
 
+# Identify measurements eligible for daily aggregation
+tewameter_qc <- tewameter_qc |>
+  mutate(
+    retained = qc_status == "eligible" &
+      is.finite(cv_pct) &
+      is.finite(tewl_mean))
+
+# Include instrument-reported TEWL for U at BDC-6(Raw time-series data are unavailable)
+u_bdc6 <- read_excel(u_file, sheet = "TMHex") |>
+  filter(is.finite(`TEWL Robust [g/m²/h]`)) |>
+  transmute(
+    Subject,
+    measurement_date = as.Date(`Time & Date Session`),
+    source_file = u_file,
+    measurement_number = as.integer(`Order of Measurement`),
+    measurement_id = paste0("Measurement_", measurement_number),
+    tewl_mean = `TEWL Robust [g/m²/h]`,
+    ambient_temperature_c = `Ambient Temperature Measurement [C°]`,
+    ambient_relative_humidity_pct = `Ambient Relative Humidity Measurement [%]`,
+    skin_temperature_c = `Temperature Skin Last [C°]`,
+    skin_relative_humidity_pct = `RH Skin Robust [%]`,
+    qc_status = "instrument_reported",
+    retained = TRUE)
+
 # Extract matching keys and add lookup information
 tewameter_qc <- tewameter_qc |>
   mutate(
-    Subject = str_match(
-      source_file, "/Tewameter/([^/]+)/"
-    )[, 2],
+    Subject = str_match(source_file, "/Tewameter/([^/]+)/" )[, 2],
     measurement_date = as.Date(
       str_extract(basename(source_file), "\\d{4}_\\d{2}_\\d{2}"),
-      format = "%Y_%m_%d"
-    )
-  ) |>
+      format = "%Y_%m_%d")  ) |>
+    bind_rows(u_bdc6) |>
   left_join(
     lookup_clean |>
       transmute(
@@ -158,14 +180,6 @@ tewameter_qc |>
   distinct(Subject, measurement_date)
 
 str(tewameter_qc)
-
-# Identify measurements eligible for daily aggregation
-tewameter_qc <- tewameter_qc |>
-  mutate(
-    retained = qc_status == "eligible" &
-      is.finite(cv_pct) &
-      is.finite(tewl_mean)
-  )
 
 # Calculate daily reference values from eligible measurements
 tewl_daily_summary <- tewameter_qc |>
@@ -326,16 +340,14 @@ tewl_clean <- tewl_daily_matched |>
     review_over20 = daily_mean> 20)
 
 # Exclude L at BDC-6 due to cream application  Source: C1 protocol deviations, row 71
+tewl_clean <- tewl_clean |>
   mutate(
-    daily_mean = if_else(
-      ID == "BRACE_L" & StudyDay == "Baseline_min6",
-      NA_real_, daily_mean
-    ),
-    daily_median = if_else(
-      ID == "BRACE_L" & StudyDay == "Baseline_min6",
-      NA_real_, daily_median
-    )
-  )
+    across(
+      c(daily_mean, daily_median),
+      ~ if_else(
+        ID == "BRACE_L" & StudyDay == "Baseline_min6",
+        NA_real_, .x ) ) )
+
 # Save
 saveRDS(tewameter_qc, file.path(tewameter_output_dir, "tewameter_qc.RDS"))
 write_csv(tewameter_qc, file.path(tewameter_output_dir, "tewameter_qc.csv"))
