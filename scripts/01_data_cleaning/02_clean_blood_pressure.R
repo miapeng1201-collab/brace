@@ -1,6 +1,7 @@
 # Daily blood pressure data cleaning
 # This script processes daily blood pressure and heart rate measurements from C1 and C2.
-# Calculate the mean of up to three available readings per  morning (AM) and evening (PM) sessions.
+# Calculate the mean of readings
+# Use both readings when two valid readings are available.｜Use the last two readings when three are available.
 # X. Peng
 
 # Libraries ----
@@ -114,20 +115,33 @@ colSums(is.na(bp_clean))
 bp_clean |> filter(is.na(Period))#O HDT10;P	HDT49
 
 # Average available readings within each session ----
-mean_available <- function(x) {
-  if (all(is.na(x))) NA_real_ else mean(x, na.rm = TRUE)
-}
-
-bp_period <- bp_clean |>
+bp_readings <- bp_clean |>
   filter(!is.na(Period)) |>
   pivot_longer(
     SBP_1:HR_3,
     names_to = c(".value", "reading"),
     names_sep = "_"
   ) |>
+  arrange(Subject, Stage, Period, reading) |>
+  mutate(
+    valid_bp = is.finite(SBP) &
+      is.finite(DBP) &
+      SBP > DBP
+  )
+# Average valid readings within each session ----
+
+mean_available <- function(x) {
+  if (all(is.na(x))) NA_real_ else mean(x, na.rm = TRUE)
+}
+
+bp_period <- bp_readings |>
   group_by(Subject, Stage, Period) |>
   summarise(
-    across(SBP:HR, mean_available),
+    across(
+      c(SBP, DBP, MAP),
+      ~ mean_available(tail(.x[valid_bp], 2))
+    ),
+    HR = mean_available(HR),
     .groups = "drop"
   )
 
@@ -169,5 +183,6 @@ dim(bp_daily_clean)
 colSums(is.na(bp_daily_clean))
 
 # Save ----
+saveRDS( bp_clean, file.path(bp_output_dir, "bp_readings_raw.RDS") )## Individual readings before averaging
 write_csv(bp_daily_clean,file.path(bp_output_dir, "daily_blood_pressure_clean.csv"))
 saveRDS(bp_daily_clean,file.path(bp_output_dir, "daily_blood_pressure_clean.RDS"))
